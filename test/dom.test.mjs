@@ -6691,6 +6691,54 @@ check('source links taken from block HTML are plain URLs, not escaped ones (#116
   assert.doesNotMatch(md, /&amp;/);
 });
 
+check('posts in the photo viewer side panel get single-post controls', () => {
+  const keys = ['window', 'document', 'Node', 'location', 'localStorage', 'getComputedStyle'];
+  const prior = Object.fromEntries(keys.map((k) => [k, global[k]]));
+  const post = (handle, id, text) => `<article data-testid="tweet" role="article">
+      <div data-testid="User-Name"><a href="/${handle}"><span>${handle}</span></a><a href="/${handle}"><span>@${handle}</span></a></div>
+      <div data-testid="tweetText"><span>${text}</span></div>
+      <a href="/${handle}/status/${id}"><time datetime="2026-11-30T01:00:00Z">1h</time></a>
+      <button data-testid="caret" type="button">...</button>
+    </article>`;
+  const viewerDom = new JSDOM(
+    `<!doctype html><html><body>
+      <div data-testid="primaryColumn">${post('timeline', '300', 'A timeline post behind the viewer.')}</div>
+      <div role="dialog" aria-modal="true"><div data-slot="viewer-panel">
+        ${post('author', '201', 'The post whose photo is open.')}
+        ${post('replier', '202', 'A reply in the viewer panel.')}
+      </div></div>
+    </body></html>`,
+    { url: 'https://x.com/author/status/201/photo/1' }
+  );
+  try {
+    global.window = viewerDom.window;
+    global.document = viewerDom.window.document;
+    global.Node = viewerDom.window.Node;
+    global.location = viewerDom.window.location;
+    global.localStorage = viewerDom.window.localStorage;
+    global.getComputedStyle = viewerDom.window.getComputedStyle;
+    engine.ensureButton();
+    const panel = document.querySelector('[role="dialog"]');
+    const viewerControls = panel.querySelectorAll('.sourcecapsule-post-ctl');
+    assert.equal(viewerControls.length, 2);
+    assert.equal(document.querySelectorAll('.sourcecapsule-post-ctl').length, 3);
+    const focusedMenu = viewerControls[0].getAttribute('data-sourcecapsule-menu-mode');
+    assert.equal(focusedMenu, 'post');
+    assert.ok(viewerControls[0].classList.contains('xa-ctl-compact'));
+    assert.equal(viewerControls[0].querySelector('.xa-ctl-trigger').textContent, 'AI link');
+    const columnControl = document.querySelector(
+      '[data-testid="primaryColumn"] .sourcecapsule-post-ctl'
+    );
+    assert.ok(!columnControl.classList.contains('xa-ctl-compact'));
+    engine.ensureButton();
+    assert.equal(panel.querySelectorAll('.sourcecapsule-post-ctl').length, 2);
+  } finally {
+    keys.forEach((k) => {
+      global[k] = prior[k];
+    });
+  }
+});
+
 // REVIEW-TESTS-END
 
 if (failures) {
