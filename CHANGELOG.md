@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.19] - 2026-12-01
+
+### Fixed
+
+- Posts in X's photo and video viewer side panel get the Create AI link control again. They
+  are captured as single posts there; thread capture and reply capture stay on the post's
+  own page (#118).
+
 ## [1.6.18] - 2026-11-27
 
 ### Fixed

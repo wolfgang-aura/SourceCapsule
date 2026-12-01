@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SourceCapsule - Save X/Twitter Threads & Articles as Markdown for LLMs + Offline HTML
 // @namespace    https://github.com/wolfgang-aura/SourceCapsule
-// @version      1.6.18
+// @version      1.6.19
 // @description  One click saves an X (Twitter) thread, Article, or post as clean Markdown for LLM context (Claude, ChatGPT) plus a self-contained offline HTML archive - images, video, and quoted posts embedded, with honest completeness reporting. Local-first, with optional expiring AI readable links.
 // @author       wolfgang-aura
 // @license      MIT
@@ -268,7 +268,7 @@
   };
 
   const APP = 'SourceCapsule';
-  const VERSION = '1.6.18';
+  const VERSION = '1.6.19';
 
   // ===========================================================================
   // Small utilities
@@ -6955,6 +6955,9 @@ figure video{display:block;width:100%;height:auto;border-radius:14px;border:1px 
   height:28px;margin:-4px 8px -4px 0;align-self:center}
 .${CONFIG.postControlClass}.xa-ctl-inline .xa-ctl-trigger{opacity:1;font-size:14px;padding:7px 16px}
 .${CONFIG.postControlClass}.xa-ctl-inline .xa-ctl-options{padding:7px 8px}
+/* The media viewer's side panel is narrow; a full-size control pushes the author name out. */
+.${CONFIG.postControlClass}.xa-ctl-inline.xa-ctl-compact .xa-ctl-trigger{font-size:13px;padding:4px 10px}
+.${CONFIG.postControlClass}.xa-ctl-inline.xa-ctl-compact .xa-ctl-options{padding:4px 6px}
 /* Absolute fallback (no header caret found): visible overlay below the header row. */
 .${CONFIG.postControlClass}:not(.xa-ctl-inline){position:absolute;top:52px;right:10px;z-index:50}
 .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger{opacity:.96;pointer-events:auto}
@@ -10006,6 +10009,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       copyMarkdown: 'Copy clean Markdown',
       copyMarkdownShort: 'Copy Markdown',
       createAiLink: 'Create AI link',
+      aiLinkShort: 'AI link',
       createAiLinkThread: 'Create AI link (full thread)',
       saveFullThread: 'Save full thread',
       captureReplies: 'Capture replies (experimental)',
@@ -10019,6 +10023,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       copyMarkdown: '复制 Markdown',
       copyMarkdownShort: '复制 Markdown',
       createAiLink: '创建 AI 链接',
+      aiLinkShort: 'AI 链接',
       createAiLinkThread: '创建 AI 链接（完整话题串）',
       saveFullThread: '保存完整话题串',
       captureReplies: '捕获回复（实验性功能）',
@@ -13033,77 +13038,121 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
   function ensurePerPostControls() {
     if (!CONFIG.perPostButtons) return;
     const column = pick(document, CONFIG.selectors.primaryColumn, { quiet: true });
-    if (!column) return;
+    const viewers = mediaViewerPanels().filter((panel) => !column || !column.contains(panel));
+    if (!column && !viewers.length) return;
     ensureStyle();
-    topLevelTweetEls(column).forEach((tweetEl) => {
-      if (!tweetStatusId(tweetEl)) return; // only real posts (skip compose box / ads)
-      const mode = postControlCaptureMode(tweetEl, column);
-      const existing = tweetEl.querySelector(`.${CONFIG.postControlClass}`);
-      if (existing && existing.getAttribute('data-sourcecapsule-menu-mode') === 'article') return;
-      if (existing) {
-        // Cache key reflects WHICH menu array is actually rendered, not just isThread.
-        // A focused post now gets THREAD_EXPORT_TYPES even when auto-detection says
-        // isThread=false (escape-hatch fix); a cache key based on isThread alone would
-        // leave stale POST_EXPORT_TYPES menus in place after code updates.
-        const menuMode = mode.menuItems === THREAD_EXPORT_TYPES ? 'thread' : 'post';
-        if (existing.getAttribute('data-sourcecapsule-menu-mode') !== menuMode) {
-          existing.remove();
-        } else {
-          // A continuation may render after the root control. Keep the label honest as X lazily
-          // fills the conversation; the click handler below also re-checks at click time.
-          const trigger = existing.querySelector('.xa-ctl-trigger');
-          if (trigger && !trigger.disabled) {
-            trigger.textContent = mode.label;
-            if (mode.i18nKey) trigger.dataset.i18nKey = mode.i18nKey;
-            trigger.title = mode.title;
+    const roots = [
+      ...(column
+        ? [{ root: column, captureMode: (el) => postControlCaptureMode(el, column) }]
+        : []),
+      ...viewers.map((panel) => ({
+        root: panel,
+        captureMode: (el) => viewerCaptureMode(el, panel),
+      })),
+    ];
+    roots.forEach(({ root, captureMode }) =>
+      topLevelTweetEls(root).forEach((tweetEl) => {
+        if (!tweetStatusId(tweetEl)) return; // only real posts (skip compose box / ads)
+        const mode = captureMode(tweetEl);
+        const existing = tweetEl.querySelector(`.${CONFIG.postControlClass}`);
+        if (existing && existing.getAttribute('data-sourcecapsule-menu-mode') === 'article') return;
+        if (existing) {
+          // Cache key reflects WHICH menu array is actually rendered, not just isThread.
+          // A focused post now gets THREAD_EXPORT_TYPES even when auto-detection says
+          // isThread=false (escape-hatch fix); a cache key based on isThread alone would
+          // leave stale POST_EXPORT_TYPES menus in place after code updates.
+          const menuMode = mode.menuItems === THREAD_EXPORT_TYPES ? 'thread' : 'post';
+          if (existing.getAttribute('data-sourcecapsule-menu-mode') !== menuMode) {
+            existing.remove();
+          } else {
+            // A continuation may render after the root control. Keep the label honest as X lazily
+            // fills the conversation; the click handler below also re-checks at click time.
+            const trigger = existing.querySelector('.xa-ctl-trigger');
+            if (trigger && !trigger.disabled) {
+              trigger.textContent = mode.label;
+              if (mode.i18nKey) trigger.dataset.i18nKey = mode.i18nKey;
+              trigger.title = mode.title;
+            }
+            // An overlay-placed control was injected before the header caret mounted and
+            // is covering the post's own text. Re-place it now that the caret exists.
+            if (!existing.classList.contains('xa-ctl-inline')) placePostControl(existing, tweetEl);
+            return;
           }
-          // An overlay-placed control was injected before the header caret mounted and
-          // is covering the post's own text. Re-place it now that the caret exists.
-          if (!existing.classList.contains('xa-ctl-inline')) placePostControl(existing, tweetEl);
-          return;
         }
-      }
-      const { wrap } = createExportControl({
-        triggerLabel: mode.label,
-        triggerI18nKey: mode.i18nKey,
-        triggerTitle: mode.title,
-        className: `xa-ctl ${CONFIG.postControlClass}`,
-        menuItems: mode.menuItems,
-        onQuick: (trigger) => {
-          // Re-read the mode at click time: X may have filled in the rest of the
-          // conversation since the button was rendered, so a post that looked
-          // single-post then is a thread now, and one link should cover all of it.
-          const currentMode = postControlCaptureMode(tweetEl, column);
-          return runExport('share', {
-            targetTweetEl: tweetEl,
-            trigger,
-            includeThread: currentMode.includeThread,
-          });
-        },
-        onPick: (exportType, trigger) => {
-          // 'reply-probe' now means "the most complete capture", i.e. every surface.
-          // The per-surface keys are kept as entry points for the extension popup and
-          // for anyone diagnosing one surface in isolation; they are just not menu items.
-          if (exportType === 'reply-probe') return startReplyProbe(tweetEl, 'all');
-          if (exportType === 'reply-probe-latest') return startReplyProbe(tweetEl, 'latest');
-          if (exportType === 'reply-probe-top') return startReplyProbe(tweetEl, 'top');
-          if (exportType === 'reply-probe-relevant') return startReplyProbe(tweetEl, 'relevant');
-          if (exportType === 'reply-archive-download') return downloadReplyArchive(tweetEl);
-          const request = postExportRequest(exportType);
-          return runExport(request.exportType, {
-            targetTweetEl: tweetEl,
-            trigger,
-            includeThread: request.includeThread,
-          });
-        },
-      });
-      wrap.setAttribute(CONFIG.postControlFlag, '1');
-      wrap.setAttribute(
-        'data-sourcecapsule-menu-mode',
-        mode.menuItems === THREAD_EXPORT_TYPES ? 'thread' : 'post'
-      );
-      placePostControl(wrap, tweetEl);
-    });
+        const { wrap } = createExportControl({
+          triggerLabel: mode.label,
+          triggerI18nKey: mode.i18nKey,
+          triggerTitle: mode.title,
+          className: `xa-ctl ${CONFIG.postControlClass}`,
+          menuItems: mode.menuItems,
+          onQuick: (trigger) => {
+            // Re-read the mode at click time: X may have filled in the rest of the
+            // conversation since the button was rendered, so a post that looked
+            // single-post then is a thread now, and one link should cover all of it.
+            const currentMode = captureMode(tweetEl);
+            return runExport('share', {
+              targetTweetEl: tweetEl,
+              trigger,
+              includeThread: currentMode.includeThread,
+            });
+          },
+          onPick: (exportType, trigger) => {
+            // 'reply-probe' now means "the most complete capture", i.e. every surface.
+            // The per-surface keys are kept as entry points for the extension popup and
+            // for anyone diagnosing one surface in isolation; they are just not menu items.
+            if (exportType === 'reply-probe') return startReplyProbe(tweetEl, 'all');
+            if (exportType === 'reply-probe-latest') return startReplyProbe(tweetEl, 'latest');
+            if (exportType === 'reply-probe-top') return startReplyProbe(tweetEl, 'top');
+            if (exportType === 'reply-probe-relevant') return startReplyProbe(tweetEl, 'relevant');
+            if (exportType === 'reply-archive-download') return downloadReplyArchive(tweetEl);
+            const request = postExportRequest(exportType);
+            return runExport(request.exportType, {
+              targetTweetEl: tweetEl,
+              trigger,
+              includeThread: request.includeThread,
+            });
+          },
+        });
+        wrap.setAttribute(CONFIG.postControlFlag, '1');
+        if (mode.compact) wrap.classList.add('xa-ctl-compact');
+        wrap.setAttribute(
+          'data-sourcecapsule-menu-mode',
+          mode.menuItems === THREAD_EXPORT_TYPES ? 'thread' : 'post'
+        );
+        placePostControl(wrap, tweetEl);
+      })
+    );
+  }
+
+  // X's photo and video viewer shows the post and its replies in a [role="dialog"] side
+  // panel outside the primary column, so a scan of the column alone never reached them.
+  // Our own modals are dialogs too, but they never hold a post.
+  function mediaViewerPanels() {
+    if (typeof document === 'undefined') return [];
+    return Array.from(document.querySelectorAll('[role="dialog"]')).filter((panel) =>
+      pick(panel, CONFIG.selectors.tweet, { quiet: true })
+    );
+  }
+
+  // Thread scope scrolls the primary column, and behind a viewer opened from a timeline that
+  // column is the timeline, not the conversation. A post in the viewer is captured alone; the
+  // thread and reply items need the post's own page.
+  function viewerCaptureMode(tweetEl, panel) {
+    const mode = postControlCaptureMode(tweetEl, panel);
+    return {
+      ...mode,
+      isThread: false,
+      includeThread: false,
+      menuItems: POST_EXPORT_TYPES,
+      compact: true,
+      ...(mode.requiresOpenPost
+        ? {}
+        : {
+            label: pt('aiLinkShort'),
+            i18nKey: 'aiLinkShort',
+            title: 'Create an AI readable link for this post',
+          }),
+    };
   }
 
   /**
