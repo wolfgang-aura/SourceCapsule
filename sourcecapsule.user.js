@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SourceCapsule - Save X/Twitter Threads & Articles as Markdown for LLMs + Offline HTML
 // @namespace    https://github.com/wolfgang-aura/SourceCapsule
-// @version      1.7.1
+// @version      1.7.2
 // @description  One click saves an X (Twitter) thread, Article, or post as clean Markdown for LLM context (Claude, ChatGPT) plus a self-contained offline HTML archive - images, video, and quoted posts embedded, with honest completeness reporting. Local-first, with optional expiring AI readable links.
 // @author       wolfgang-aura
 // @license      MIT
@@ -277,7 +277,7 @@
   };
 
   const APP = 'SourceCapsule';
-  const VERSION = '1.7.1';
+  const VERSION = '1.7.2';
 
   // ===========================================================================
   // Small utilities
@@ -11786,11 +11786,16 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
   // by the concurrency limit and reports progress while it works.
   const REPLY_ARCHIVE_SYNDICATION_MAX = 2000;
   const REPLY_ARCHIVE_SYNDICATION_CONCURRENCY = 3;
+  // X has refused this lookup since December 2026 (#129). After this many refusals in a
+  // row, stop asking for the rest of the round instead of sending up to 2,000 more.
+  const REPLY_ARCHIVE_MAX_REFUSALS = 3;
 
   /**
    * Fill in replies X CONFIRMED exist (they arrived in a GraphQL payload) but never
-   * rendered, so no layer ever saw their text. Each is re-fetched by id through the
-   * same syndication endpoint the quote-card layer already uses. A 404 is
+   * rendered, so no layer ever saw their text. Posts X already sent to the page are used
+   * first, with no request. The rest are fetched by id through the same syndication
+   * endpoint the quote-card layer uses, until X refuses REPLY_ARCHIVE_MAX_REFUSALS times
+   * in a row; what is left is counted in `refused`, never reported as gone. A 404 is
    * authoritative - the reply is deleted or protected - and is recorded as an honest
    * tombstone rather than retried or hidden.
    */
@@ -11814,6 +11819,8 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     let recovered = 0;
     let unavailable = 0;
     let attempted = 0;
+    let refused = 0;
+    let refusalsInARow = 0;
     const errors = [];
     // Recovering a full conversation is minutes of work, so it must never look hung:
     // report every completion to the caller, which surfaces it as a live toast.
@@ -11827,8 +11834,18 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       Number(options.concurrency) || REPLY_ARCHIVE_SYNDICATION_CONCURRENCY,
       async (id) => {
         try {
-          const payload = await fetchFn(id);
-          const text = decodeBasicEntities((payload && (payload.text || payload.full_text)) || '')
+          const held = capturedTweets.has(id) ? capturedTweetPayload(capturedTweets.get(id)) : null;
+          const fromPage = !!held && !!(held.text || (held.mediaDetails || []).length);
+          if (!fromPage && refusalsInARow >= REPLY_ARCHIVE_MAX_REFUSALS) {
+            refused += 1;
+            return;
+          }
+          const payload = fromPage ? held : await fetchFn(id);
+          if (!fromPage) refusalsInARow = 0;
+          const note = (fromPage && payload.capturedNote && payload.capturedNote.text) || '';
+          const text = decodeBasicEntities(
+            note || (payload && (payload.text || payload.full_text)) || ''
+          )
             .replace(/\r\n?/g, '\n')
             .replace(/[^\S\n]+/g, ' ')
             .replace(/ ?\n ?/g, '\n')
@@ -11861,8 +11878,8 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
               ? `https://x.com/${handle}/status/${id}`
               : `https://x.com/i/web/status/${id}`,
             text: text.slice(0, REPLY_ARCHIVE_TEXT_MAX),
-            // Syndication returns only a preview for long-form posts.
-            truncated: !!payload.note_tweet,
+            // Without the captured note, a long-form post is only a preview.
+            truncated: !!payload.note_tweet && !note,
             createdAt: safeIsoTime(payload.created_at || ''),
             parentId: String(payload.in_reply_to_status_id_str || ''),
             mediaLinks: replyMediaLinksFromLegacy({
@@ -11872,7 +11889,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
                   (payload.photos || []).map((photo) => ({ type: 'photo', ...photo })),
               },
             }),
-            provenance: 'syndication',
+            provenance: fromPage ? 'network-confirmed' : 'syndication',
           });
           recovered += 1;
         } catch (error) {
@@ -11884,6 +11901,12 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
               provenance: 'syndication',
             });
             unavailable += 1;
+            refusalsInARow = 0;
+            return;
+          }
+          if (error && error.status === 403) {
+            refused += 1;
+            refusalsInARow += 1;
             return;
           }
           errors.push(`${id}: ${(error && error.message) || error}`);
@@ -11892,11 +11915,15 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
         }
       }
     );
+    if (refused) {
+      errors.push(`X refused the reply lookup (HTTP 403); ${refused} replies left without text`);
+    }
     return {
       records: mergeReplyArchiveRecords(all, patches),
       attempted: pending.length,
       recovered,
       unavailable,
+      refused,
       // Deliberately surfaced, not swallowed: a silent recovery failure would look
       // identical to "X simply never delivered this reply".
       errors,
@@ -11906,6 +11933,24 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
           .length - pending.length
       ),
     };
+  }
+
+  /** What gap recovery did, in words for the final toast. Empty when there was no gap. */
+  function replyRecoverySummary(outcome) {
+    const { recovered = 0, unavailable = 0, refused = 0, errors = [] } = outcome || {};
+    const replies = (n) => `${n} ${n === 1 ? 'reply' : 'replies'}`;
+    const failed = errors.length - (refused ? 1 : 0);
+    const parts = [];
+    if (recovered)
+      parts.push(`Recovered ${recovered} missing reply ${recovered === 1 ? 'text' : 'texts'}.`);
+    if (unavailable) parts.push(`${replies(unavailable)} no longer on X.`);
+    if (refused) {
+      parts.push(
+        `${replies(refused)} ${refused === 1 ? 'has' : 'have'} no text: X refused the lookup.`
+      );
+    }
+    if (failed > 0) parts.push(`${replies(failed)} could not be fetched.`);
+    return parts.join(' ');
   }
 
   /**
@@ -12153,7 +12198,12 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
         while (Date.now() - startedAt < maxMs) {
           const added = captureVisibleReplyProbeTweets(records, pending.rootStatusId, { surface });
           if (added) lastNewAt = Date.now();
-          const visibleTweets = topLevelTweetEls(document);
+          // Count only where the pass reads. X streams replies into a hidden block outside
+          // the main column and reveals them on an animation frame, which a background tab
+          // never runs: those replies are in the document but not rendered yet.
+          const visibleTweets = topLevelTweetEls(
+            pick(document, CONFIG.selectors.primaryColumn, { quiet: true }) || document
+          );
           maxVisibleTweets = Math.max(maxVisibleTweets, visibleTweets.length);
           maxVisibleReplies = Math.max(
             maxVisibleReplies,
@@ -12317,6 +12367,8 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
         });
         result.gapsRecovered = recovery.recovered;
         result.gapsUnavailable = recovery.unavailable;
+        result.gapsRefused = recovery.refused;
+        result.gapRecoverySummary = replyRecoverySummary(recovery);
         result.gapRecoveryErrors = recovery.errors;
         result.gapsSkippedOverLimit = recovery.skippedOverLimit;
         if (recovery.recovered || recovery.unavailable) {
@@ -12324,6 +12376,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
         }
       } catch (error) {
         result.gapRecoveryError = String((error && error.message) || error);
+        result.gapRecoverySummary = `Recovery of missing replies failed: ${result.gapRecoveryError}.`;
       }
     }
     result.archivedReplies = saved.replyCount;
@@ -12383,9 +12436,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     const downloadSummary = reportDownloaded
       ? ' CSV downloaded.'
       : ' Use “Download reply archive” on the original post when finished.';
-    const recoverySummary = result.gapsRecovered
-      ? ` Syndication recovered ${result.gapsRecovered} reply bodies X never rendered${result.gapsUnavailable ? `; ${result.gapsUnavailable} confirmed deleted/protected` : ''}.`
-      : '';
+    const recoverySummary = result.gapRecoverySummary ? ` ${result.gapRecoverySummary}` : '';
     const archiveSummary = result.archiveStorageError
       ? ` ARCHIVE NOT SAVED: ${result.archiveStorageError}.`
       : ` Archive now holds ${result.archivedReplies} replies with content (${result.archiveBackend}).${recoverySummary}${result.archiveStorageWarning ? ` WARNING: an earlier archive write failed (${result.archiveStorageWarning}); the final write saved everything held.` : ''}`;
@@ -14415,6 +14466,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       openSharedIdb,
       loadReplyArchiveForPost,
       enrichReplyArchiveViaSyndication,
+      replyRecoverySummary,
       downloadReplyArchive,
       getReplyArchiveStore,
       readReplyProbeHistory,
