@@ -3853,9 +3853,9 @@
       }
       case 'reply-context-note': {
         const href = safeUrl(b.statusId ? `https://x.com/i/status/${b.statusId}` : '');
-        return `<p class="xa-truncated xa-reply-context-note" data-xa-reply-context="1">${escapeHtml(
-          replyContextNoteText(b)
-        )}${
+        return `<p class="xa-truncated xa-reply-context-note"${
+          b.replyContext === false ? '' : ' data-xa-reply-context="1"'
+        }>${escapeHtml(replyContextNoteText(b))}${
           href
             ? ` <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${
                 b.reason ? 'Open on X' : 'Continue on X'
@@ -4020,6 +4020,7 @@
       // card does not make a reply's missing text caption-less.
       ownContent: 0,
       quoteChainsUnfollowed: 0,
+      unreadCards: 0,
       renderedTweetCards: 0,
       images: 0,
       videos: 0,
@@ -4109,6 +4110,9 @@
                     b.notice || 'This Post is unavailable.'
                   }). Nothing was capturable.`
           );
+        } else if (b.kind === 'reply-context-note' && b.reason === 'card' && !inContext) {
+          stats.unreadCards += 1;
+          stats.warnings.push(replyContextNoteText(b));
         } else if (b.kind === 'reply-context-note') {
           // Context the exported post does not hold: informational, never a gap.
           addNote(replyContextNoteText(b));
@@ -5030,6 +5034,8 @@
     if (videos) missing.push(`${plural(videos, 'video', 'videos')} (no file or poster)`);
     const posters = count('video-poster');
     if (posters) missing.push(plural(posters, 'video poster', 'video posters'));
+    if (stats.unreadCards)
+      missing.push(plural(stats.unreadCards, 'poll or link card', 'polls or link cards'));
     const truncated = allLlmQuotes(model.blocks).filter(
       (quote) => quote.truncated || (!quote.noteRecovered && isPossiblyTruncatedPost(quote))
     ).length;
@@ -8065,6 +8071,10 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       const handle = screenNameFromUserResult(userResult);
       if (!/^\d+$/.test(id) || !text || !/^[A-Za-z0-9_]{1,15}$/.test(handle)) return;
       const user = userResult.user || userResult;
+      // The signed-in reader may follow a protected account. The public lookup never returned
+      // those posts, so they must not reach a shareable capsule through this path either.
+      if ((user.privacy && user.privacy.protected) || (user.legacy && user.legacy.protected))
+        return;
       const noteResult =
         item.note_tweet &&
         ((item.note_tweet.note_tweet_results && item.note_tweet.note_tweet_results.result) ||
@@ -8145,6 +8155,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
             ? old.note
             : record.note
           : old.note || record.note;
+      if (merged.note) merged.previewOnly = false;
       // Re-inserting keeps a post that is still on screen away from the eviction end.
       capturedTweets.delete(record.id);
     } else if (capturedTweets.size >= CAPTURED_TWEETS_MAX) {
@@ -8184,7 +8195,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       mediaDetails: record.media,
       ...(record.note || record.previewOnly ? { note_tweet: { id: record.id } } : {}),
       capturedNote: record.note,
-      cardUnread: record.hasCard,
+      cardUnread: capturedCardUnread(record),
       textComplete: record.full && !record.previewOnly,
       replyUnknown: !record.replyId && !record.replyKnown,
       in_reply_to_status_id_str: record.replyId,
@@ -8193,14 +8204,19 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     };
   }
 
+  /** A poll or card whose contents the page data omits, with no link in the text to stand in. */
+  function capturedCardUnread(record) {
+    return record.hasCard && !record.urls.some((u) => u && !isStatusPermalink(u.expanded_url));
+  }
+
   /** Whether the page data settles what this post quotes: the quoted post itself, or none. */
   function capturedQuoteSettled(record) {
     return record.quotedId ? capturedTweets.has(record.quotedId) : record.full;
   }
 
-  /** Enough page data to cross-check a post: a whole copy whose quote, if any, is held too. */
+  /** Enough page data to cross-check a post: a whole copy, its quote held, no unread card. */
   function capturedPostSettled(record) {
-    return record.full && capturedQuoteSettled(record);
+    return record.full && capturedQuoteSettled(record) && !capturedCardUnread(record);
   }
 
   /**
@@ -9251,9 +9267,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     // Page data holds the full long-form text, so the preview above is replaced at once.
     recoverQuoteNoteText(quote, t.capturedNote);
     if (t.textComplete) quote.textComplete = true;
-    if (t.cardUnread && !blocks.some((b) => b.kind === 'link-card' || b.kind === 'poll')) {
-      quote.cardUnread = true;
-    }
+    if (t.cardUnread) quote.cardUnread = true;
     return quote;
   }
 
@@ -10064,7 +10078,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
               statusId: hop.id,
             });
           }
-          noteUnreadCards(card);
+          noteUnreadCards([card]);
           ancestors.push(card);
           if (parentData.replyUnknown) {
             ancestors.push({
@@ -10116,15 +10130,26 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     return model;
   }
 
-  /** Say so where a context card, or a post it quotes, had a poll or link card we cannot read. */
-  function noteUnreadCards(quote) {
-    (quote.blocks || []).filter((b) => b.kind === 'quote').forEach(noteUnreadCards);
-    if (!quote.cardUnread) return;
-    quote.blocks.push({
-      kind: 'reply-context-note',
-      replyContext: true,
-      reason: 'card',
-      statusId: statusIdFromUrl(quote.sourceUrl),
+  /**
+   * Say so on every quote whose poll or link card the page data could not supply, unless one
+   * was captured from the page itself. In the exported post's own quotes this is a gap; in the
+   * conversation above a reply it is only a note. Safe to run twice.
+   */
+  function noteUnreadCards(blocks, inContext = false) {
+    (blocks || []).forEach((b) => {
+      if (b.kind === 'blockquote') noteUnreadCards(b.blocks, inContext);
+      if (b.kind !== 'quote') return;
+      const context = inContext || !!b.replyContext;
+      noteUnreadCards(b.blocks, context);
+      const unread = b.cardUnread;
+      delete b.cardUnread;
+      if (!unread || b.blocks.some((c) => c.kind === 'link-card' || c.kind === 'poll')) return;
+      b.blocks.push({
+        kind: 'reply-context-note',
+        replyContext: context,
+        reason: 'card',
+        statusId: statusIdFromUrl(b.sourceUrl),
+      });
     });
   }
 
@@ -10265,6 +10290,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       done += 1;
       onProgress && onProgress(done, total);
     }
+    noteUnreadCards(model.blocks);
     if (followed) log(`quote chain pass: followed ${followed} deeper quote level(s)`);
     return model;
   }
@@ -10289,6 +10315,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       recoverQuoteNoteText(quote, note);
     }
     if (!data.note_tweet) quote.textComplete = true;
+    if (data.cardUnread) quote.cardUnread = true;
   }
 
   /** Reader-facing text for a quote chain the export stopped following. */

@@ -14,7 +14,8 @@ All notable changes to this project are documented here. The format is based on
   to supply parent posts (HTTP 403), so SourceCapsule reads them, and the posts they quote,
   from the data X already sent to the open page. Text, images, videos and full long-form text
   all come through. The page data names a poll or link card without its contents, so a parent
-  post with one says so. A post X never sent to the page still ends in a clear note (#121).
+  post with one says so. A post X never sent to the page still ends in a clear note, and so
+  does a parent from a protected account, which is never copied into a capsule (#121).
 - A refused lookup (HTTP 403) is no longer retried, so exports finish sooner (#121).
 
 ## [1.6.20] - 2026-12-24

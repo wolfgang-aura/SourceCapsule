@@ -49,6 +49,8 @@ CI (`.github/workflows/lint.yml`) runs lint + format check + `npm test` on push/
    matching `full_text`. X sends thin copies beside whole ones and they drop links to other posts,
    so a missing reply or quote link means "none" only on a whole copy (`__isTweetResult` or
    `legacy.full_text`; for replies, also not nested inside a quote). Records only accumulate.
+   Posts by protected accounts are never recorded: the signed-in reader sees them, a public link
+   must not. A card X names without contents becomes a `card` note, and a gap outside context.
 3. **Syndication layer** (tweet-result has answered 403 since December 2026, so `lookupTweet`
    asks `capturedTweets` first and uses page data again if the fetch fails; a 403 is not retried
    and never means the post is gone): each embedded/quoted tweet is re-fetched by id from

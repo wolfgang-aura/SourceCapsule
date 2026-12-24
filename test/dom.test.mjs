@@ -7034,6 +7034,40 @@ await checkAsync('a card the page data names but cannot read is called out (#121
   assert.match(engine.assembleHtml(model), /poll or link card on post 9700001 could not be read/);
 });
 
+await checkAsync('an unreadable card on a deeper quote is a named gap (#121)', async () => {
+  const card = { card: { __typename: 'Card', id: 'x' } };
+  deliverTweetDetail([
+    capturedTweet('9710001', 'pollster', 'Which one?', card),
+    capturedTweet('9710002', 'middle', 'See this poll.', {
+      quoted_tweet_results: { rest_id: '9710001' },
+    }),
+  ]);
+  const model = replyModel('9710003');
+  model.blocks.push({
+    kind: 'quote',
+    author: { name: 'Middle', handle: '@middle' },
+    sourceUrl: 'https://x.com/middle/status/9710002',
+    blocks: [{ kind: 'paragraph', html: 'See this poll.' }],
+  });
+  await engine.followQuoteChainsViaSyndication(model, null, refusedLookup);
+  const html = engine.assembleHtml(model);
+  assert.equal(html.match(/<p[^>]*>The poll or link card on post 9710001 could not/g).length, 1);
+  assert.match(html, /Incomplete capture<\/strong><p>Not captured: 1 poll or link card\./);
+});
+
+await checkAsync('a protected account is never copied from the page data (#121)', async () => {
+  const parent = capturedTweet('9720001', 'lockedone', 'Followers only.');
+  parent.core.user_results.result.privacy = { protected: true };
+  deliverTweetDetail([
+    parent,
+    capturedTweet('9720002', 'replier', '@lockedone Hi.', capturedReplyTo('9720001', 'lockedone')),
+  ]);
+  const model = replyModel('9720002');
+  await engine.enrichReplyContextViaSyndication(model, null, refusedLookup);
+  assert.equal(model.blocks[0].kind, 'quote-tombstone');
+  assert.doesNotMatch(engine.assembleHtml(model), /Followers only/);
+});
+
 await checkAsync('page data keeps the older legacy tweet shape working (#121)', async () => {
   const legacyTweet = (id, handle, legacy) => ({
     __typename: 'Tweet',
