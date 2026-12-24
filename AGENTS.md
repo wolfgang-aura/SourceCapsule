@@ -44,7 +44,16 @@ CI (`.github/workflows/lint.yml`) runs lint + format check + `npm test` on push/
    `networkCaptureDiagnostics.bridgeDropped`; `test/extension.test.mjs` fails on pattern or cap
    drift between them. Free source of
    truth — no extra network call, and it survives whatever the DOM later virtualizes away.
-3. **Syndication layer**: each embedded/quoted tweet is re-fetched by id from
+   The same bodies fill `capturedTweets` (`tweetRecordsFromCapturedBody`, #121): whole posts,
+   read from X's December 2026 shape and the older `legacy` one. The body filter must also keep
+   matching `full_text`. X sends thin copies beside whole ones and they drop links to other posts,
+   so a missing reply or quote link means "none" only on a whole copy (`__isTweetResult` or
+   `legacy.full_text`; for replies, also not nested inside a quote). Records only accumulate.
+   Posts by protected accounts are never recorded: the signed-in reader sees them, a public link
+   must not. A card X names without contents becomes a `card` note, and a gap outside context.
+3. **Syndication layer** (tweet-result has answered 403 since December 2026, so `lookupTweet`
+   asks `capturedTweets` first and uses page data again if the fetch fails; a 403 is not retried
+   and never means the post is gone): each embedded/quoted tweet is re-fetched by id from
    `cdn.syndication.twimg.com/tweet-result` (with retry + backoff; 404 stops early) and
    its quote card is rebuilt from that authoritative data (`enrichQuotesViaSyndication` →
    `syndicationToQuoteBlock`). Runs AFTER capture-based recovery so most quote permalinks

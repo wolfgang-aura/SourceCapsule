@@ -295,6 +295,12 @@ assert.equal(
   false,
   'fixture must not accidentally match the pre-existing filter terms'
 );
+// X's December 2026 shape has no conversation_id_str. A plain-text reply and its plain-text
+// parent then matched nothing, so the streamed copy was dropped before capture (#121).
+const plainNewShapeBody = JSON.stringify({
+  tweet_results: { result: { rest_id: '301', details: { full_text: 'Just words.' } } },
+});
+assert.equal(engine.networkCapturePatterns().body.test(plainNewShapeBody), true);
 const bridgeSource = fs.readFileSync(path.join(root, 'extension-src', 'page-bridge.js'), 'utf8');
 assert.match(
   bridgeSource,
