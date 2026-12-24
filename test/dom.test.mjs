@@ -6962,6 +6962,66 @@ await checkAsync('a refused lookup rebuilds the parent from the page data (#121)
   assert.doesNotMatch(html, /Could not check whether this post replies/);
 });
 
+// A quote card as X paints it before its video mounts: the text alone.
+const quoteWithoutVideo = (id, handle) => ({
+  ...replyModel('9150009'),
+  blocks: [
+    {
+      kind: 'quote',
+      author: { name: handle, handle: '@' + handle },
+      sourceUrl: 'https://x.com/' + handle + '/status/' + id,
+      blocks: [{ kind: 'paragraph', html: 'Watch this.' }],
+    },
+  ],
+});
+const capturedVideo = {
+  media_entities2: [
+    {
+      type: 'video',
+      media_url_https: 'https://pbs.twimg.com/amplify_video_thumb/88/img/b.jpg',
+      original_info: { width: 1280, height: 720 },
+      video_info: { duration_millis: 5000, variants: [] },
+    },
+  ],
+};
+
+await checkAsync('a refused lookup keeps a quoted video from the page data (#121)', async () => {
+  deliverTweetDetail([capturedTweet('9150001', 'filmer', 'Watch this.', capturedVideo)]);
+  const model = quoteWithoutVideo('9150001', 'filmer');
+  await engine.enrichQuotesViaSyndication(model, null, refusedLookup);
+  assert.deepEqual(
+    model.blocks[0].blocks.map((b) => b.kind),
+    ['paragraph', 'video']
+  );
+  assert.equal(model.syndicationUnchecked, undefined, 'the page data verified the quote');
+});
+
+await checkAsync('a thin copy adds its media but stays unverified (#121)', async () => {
+  const thin = capturedTweet('9150002', 'filmer', 'Watch this.', capturedVideo);
+  delete thin.__isTweetResult;
+  deliverTweetDetail([thin]);
+  const model = quoteWithoutVideo('9150002', 'filmer');
+  await engine.enrichQuotesViaSyndication(model, null, refusedLookup);
+  assert.ok(model.blocks[0].blocks.some((b) => b.kind === 'video'));
+  assert.equal(model.blocks[0].textComplete, false);
+  assert.equal(model.syndicationUnchecked[0].statusId, '9150002');
+});
+
+await checkAsync('strict repair fills an empty quote from the page data (#121)', async () => {
+  deliverTweetDetail([capturedTweet('9150003', 'filmer', 'Watch this.', capturedVideo)]);
+  const model = quoteWithoutVideo('9150003', 'filmer');
+  model.blocks[0].blocks = [];
+  const before = engine.assessExportCompleteness(model);
+  assert.notEqual(before.verdict, 'clean');
+  await engine.repairExportBlockers(model, before, null, {
+    fetchTweet: refusedLookup,
+    rescue: async () => {},
+    pauseMs: 0,
+  });
+  assert.match(model.blocks[0].blocks[0].html, /Watch this/);
+  assert.equal(model.blocks[0].blocks[1].kind, 'video');
+});
+
 await checkAsync('page data climbs a whole conversation, oldest first (#121)', async () => {
   deliverTweetDetail([
     capturedTweet('9200001', 'first', 'Opening post.'),
