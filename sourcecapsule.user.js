@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SourceCapsule - Save X/Twitter Threads & Articles as Markdown for LLMs + Offline HTML
 // @namespace    https://github.com/wolfgang-aura/SourceCapsule
-// @version      1.6.21
+// @version      1.6.22
 // @description  One click saves an X (Twitter) thread, Article, or post as clean Markdown for LLM context (Claude, ChatGPT) plus a self-contained offline HTML archive - images, video, and quoted posts embedded, with honest completeness reporting. Local-first, with optional expiring AI readable links.
 // @author       wolfgang-aura
 // @license      MIT
@@ -268,7 +268,7 @@
   };
 
   const APP = 'SourceCapsule';
-  const VERSION = '1.6.21';
+  const VERSION = '1.6.22';
 
   // ===========================================================================
   // Small utilities
@@ -5899,7 +5899,7 @@ figure video{display:block;width:100%;height:auto;border-radius:14px;border:1px 
 .xa-missing strong{color:var(--fg)}
 .xa-missing a{color:var(--accent);text-decoration:none}
 .xa-video-fallback{position:relative}
-.xa-video-fallback img{filter:brightness(.7)}
+.xa-video-fallback img{display:block;width:100%;height:auto;border-radius:14px;filter:brightness(.7)}
 .xa-watch{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;text-decoration:none;font-size:18px}
 .xa-video figcaption,.xa-video-fallback figcaption{font-size:13px;color:var(--muted);margin-top:6px}
 .xa-quote{border:1px solid var(--quoteline);border-radius:16px;padding:14px 16px;background:var(--card);margin:1.4em 0}

@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.22] - 2026-12-24
+
+### Fixed
+
+- A large video poster no longer spills out of its quote card or the page column. It now scales
+  to fit, like images do (#124).
+
 ## [1.6.21] - 2026-12-24
 
 ### Fixed
