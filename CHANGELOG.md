@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.20] - 2026-12-24
+
+### Fixed
+
+- AI readers no longer mistake the capture report for the post. A capsule now labels the
+  exported text ("Post content by @handle:") and puts it before the capture summary, whose
+  "Main text / Captured" row one reader quoted as the tweet. The page also carries the post's
+  opening text as its description, and the "could not check whether this post replies to
+  another" note moved below the post (#120).
+
 ## [1.6.19] - 2026-12-01
 
 ### Fixed

@@ -2,7 +2,7 @@
 
 Source: https://x.com/ada/article/12345
 Exported at: 2026-06-25 10:00:00 UTC
-Exporter: SourceCapsule v1.6.19
+Exporter: SourceCapsule v1.6.20
 Language: en
 Published at: 2026-06-24 09:30:00 UTC
 Author: Ada Lovelace @ada
@@ -24,7 +24,7 @@ The media bytes are embedded (base64) inside the companion file sample-export.ht
 
 ## Capture Summary
 
-- Main text: captured
+- Main text: included below, under "## Main Article"
 - Embedded posts: 4 total
   - Direct embedded posts: 3
   - Nested quoted posts: 1
