@@ -7374,6 +7374,42 @@ await checkAsync('a card whose link is in the text still gets its title (#121)',
   );
 });
 
+await checkAsync('a poll X is still drawing is read again for its totals (#121)', async () => {
+  const id = '97700071';
+  const row = (label, result) =>
+    `<div><span><span>${label}</span><span><span>${result}</span></span></span></div>`;
+  const rows = row('Tea', '60%') + row('Coffee', '40%');
+  // X's first paint has the choices with no votes line. "vote" in the post's text must not
+  // make that pass for the whole poll.
+  const drawn = (poll) =>
+    new JSDOM(`<article data-testid="tweet">
+      <a href="https://x.com/pollster/status/${id}"><time datetime="2026-12-01T00:00:00Z"></time></a>
+      <div><div data-testid="tweetText" lang="en">Like and vote below</div>${poll}</div>
+      </article>`).window.document;
+  const polls = (model) =>
+    model.blocks.find((b) => b.kind === 'quote').blocks.filter((b) => b.kind === 'poll');
+  deliverTweetDetail([
+    capturedTweet(id, 'pollster', 'Like and vote below', { card: { rest_id: 'c' } }),
+  ]);
+  engine.readRenderedCard(drawn(`<div>${rows}</div>`), id);
+  const early = quoteWithoutVideo(id, 'pollster');
+  const opened = await withFramePosts({}, () => exportPasses(early));
+  assert.ok(opened.includes(id), 'a poll without totals is not finished');
+  assert.equal(polls(early)[0].choices.length, 2, 'the choices still stand in');
+
+  engine.readRenderedCard(
+    drawn(`<div><div role="list">${rows}</div>
+      <div><div><span>141 votes</span><span>Final results</span></div></div></div>`),
+    id
+  );
+  const model = quoteWithoutVideo(id, 'pollster');
+  const again = await withFramePosts({}, () => exportPasses(model));
+  assert.ok(!again.includes(id), 'already read');
+  assert.equal(polls(model).length, 1);
+  assert.equal(polls(model)[0].totalVotes, '141');
+  assert.equal(polls(model)[0].status, 'Final results');
+});
+
 // REVIEW-TESTS-END
 
 if (failures) {

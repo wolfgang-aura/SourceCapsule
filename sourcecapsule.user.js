@@ -8238,9 +8238,14 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     );
   }
 
-  /** Nothing left to read: no poll or link card, or its contents are held. */
+  /**
+   * Nothing left to read: no poll or link card, or its contents are held. X draws a poll's
+   * choices before its votes line, so a poll with neither total nor status is not finished.
+   */
   function capturedCardRead(record) {
-    return !record.hasCard || !!record.card;
+    const card = record.card;
+    if (!card) return !record.hasCard;
+    return card.kind !== 'poll' || !!(card.totalVotes || card.status);
   }
 
   /** Whether the page data settles what this post quotes: the quoted post itself, or none. */
@@ -8342,7 +8347,9 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     const card =
       extractPollBlock(article, quoteEls, url) || extractLinkCard(article, quoteEls, url);
     // A link the text already holds needs only the card's title, so wait until X draws it.
+    // A poll read too early stays as a fallback and only a poll replaces it.
     if (card && (card.kind === 'poll' || card.title || capturedCardUnread(record))) {
+      if (record.card && card.kind !== 'poll') return;
       record.card = card;
     }
   }
