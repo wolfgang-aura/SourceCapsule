@@ -7169,6 +7169,159 @@ await checkAsync('a 403 is not retried and never reads as a deleted post (#121)'
   }
 });
 
+// --- Posts the page never received, opened in a hidden frame (#121) ---
+// A stand-in for loadPostInFrame: delivers what X's own page for that post would.
+const framePayload = (tweets) => ({
+  source: 'SourceCapsule:network-capture',
+  contractVersion: 1,
+  type: 'response',
+  transport: 'test-frame',
+  url: 'https://api.x.com/graphql/q/TweetDetail',
+  body: JSON.stringify({ data: { tweets: tweets.map((result) => ({ result })) } }),
+});
+const withFramePosts = async (posts, run) => {
+  const opened = [];
+  engine.resetPostFrames();
+  engine.setMissingPostLoader(async (id) => {
+    opened.push(id);
+    return posts[id] ? engine.absorbPostFramePayload(framePayload([].concat(posts[id]))) : 0;
+  });
+  try {
+    await run(opened);
+  } finally {
+    engine.setMissingPostLoader(null);
+    engine.resetPostFrames();
+  }
+  return opened;
+};
+const exportPasses = async (model, fetchTweet = refusedLookup) => {
+  await engine.enrichQuotesViaSyndication(model, null, fetchTweet);
+  await engine.enrichFocusedPostViaSyndication(model, null, fetchTweet);
+  await engine.enrichReplyContextViaSyndication(model, null, fetchTweet);
+  await engine.followQuoteChainsViaSyndication(model, null, fetchTweet);
+};
+
+await checkAsync('a reply to a reply gets the post X left off the page (#121)', async () => {
+  deliverTweetDetail([
+    capturedTweet('97000072', 'middle', 'Middle post.', capturedReplyTo('97000071', 'topmost')),
+    capturedTweet('97000073', 'replier', 'My answer.', capturedReplyTo('97000072', 'middle')),
+  ]);
+  const model = replyModel('97000073');
+  const opened = await withFramePosts(
+    { 97000071: capturedTweet('97000071', 'topmost', 'Topmost post.') },
+    () => exportPasses(model)
+  );
+  assert.deepEqual(opened, ['97000071'], 'only the missing post is opened, and once');
+  assert.deepEqual(
+    model.blocks.filter((b) => b.kind === 'quote').map((b) => b.author.handle),
+    ['@topmost', '@middle']
+  );
+  assert.ok(!model.blocks.some((b) => b.kind === 'reply-context-note'));
+});
+
+await checkAsync('a quote chain goes on past what X sent the page (#121)', async () => {
+  const quoting = (id) => ({ quoted_tweet_results: { rest_id: id } });
+  deliverTweetDetail([capturedTweet('97100071', 'first', 'First quote.', quoting('97100072'))]);
+  const model = quoteWithoutVideo('97100071', 'first');
+  const third = capturedTweet('97100073', 'third', 'Third quote.');
+  const second = capturedTweet('97100072', 'second', 'Second quote.', {
+    quoted_tweet_results: { rest_id: '97100073', result: third },
+  });
+  await withFramePosts({ 97100071: second, 97100072: [second, third] }, () => exportPasses(model));
+  const outer = model.blocks.find((b) => b.kind === 'quote');
+  const inner = outer.blocks.find((b) => b.kind === 'quote');
+  assert.equal(inner.author.handle, '@second');
+  const deepest = inner.blocks.find((b) => b.kind === 'quote');
+  assert.equal(deepest.author.handle, '@third');
+  assert.ok(!/quote-chain-note/.test(JSON.stringify(model.blocks)));
+});
+
+await checkAsync('an empty frame means not fetched, and stops after two (#121)', async () => {
+  deliverTweetDetail([
+    capturedTweet('97200073', 'replier', 'My answer.', capturedReplyTo('97200072', 'absent')),
+  ]);
+  const model = replyModel('97200073');
+  const opened = await withFramePosts({}, async () => {
+    await exportPasses(model);
+    for (const id of ['97200074', '97200075', '97200076']) {
+      await engine.enrichQuotesViaSyndication(quoteWithoutVideo(id, 'absent'), null, refusedLookup);
+    }
+  });
+  assert.equal(opened.length, 2);
+  const tombstone = model.blocks.find((b) => b.kind === 'quote-tombstone');
+  assert.equal(tombstone.fetchFailed, true, 'never reported as gone');
+});
+
+await checkAsync('a 404 is an answer, so no frame opens (#121)', async () => {
+  const gone = async () => {
+    throw Object.assign(new Error('syndication: HTTP 404'), { status: 404 });
+  };
+  const opened = await withFramePosts({}, () =>
+    engine.enrichQuotesViaSyndication(quoteWithoutVideo('97300071', 'gone'), null, gone)
+  );
+  assert.deepEqual(opened, []);
+});
+
+await checkAsync('a protected post in the frame never reaches the export (#121)', async () => {
+  const hidden = capturedTweet('97400071', 'private_one', 'SECRET preview', {
+    note_tweet: {
+      note_tweet_results: { result: { text: 'SECRET full text', entity_set: { urls: [] } } },
+    },
+  });
+  hidden.core.user_results.result.privacy = { protected: true };
+  deliverTweetDetail([
+    capturedTweet('97400072', 'replier', 'My answer.', capturedReplyTo('97400071', 'private_one')),
+  ]);
+  const model = replyModel('97400072');
+  const opened = await withFramePosts({ 97400071: hidden }, () => exportPasses(model));
+  assert.deepEqual(opened, ['97400071']);
+  assert.equal(engine.getCapturedNoteTweet('97400071'), null);
+  assert.doesNotMatch(engine.assembleHtml(model), /SECRET/);
+});
+
+await checkAsync('the hidden frame is read for a card and always removed (#121)', async () => {
+  const dom = new JSDOM('<body></body>', { url: 'https://x.com/replier/status/1' });
+  const names = ['window', 'document', 'location', 'Node'];
+  const prior = Object.fromEntries(names.map((k) => [k, global[k]]));
+  global.window = dom.window;
+  names.slice(1).forEach((k) => (global[k] = dom.window[k]));
+  const limits = { timeoutMs: 400, settleMs: 40, detailMs: 40, pollMs: 10 };
+  const id = '97500071';
+  try {
+    const say = (source, tweets) =>
+      dom.window.dispatchEvent(
+        new dom.window.MessageEvent('message', {
+          source,
+          origin: 'https://x.com',
+          data: { source: 'SourceCapsule:post-frame', payload: framePayload(tweets) },
+        })
+      );
+    const loading = engine.loadPostInFrame(id, () => false, limits);
+    const frame = dom.window.document.querySelector('iframe');
+    assert.equal(frame.name, 'sourcecapsule-post-frame');
+    say(dom.window, [capturedTweet('97500072', 'forged', 'Not from the frame.')]);
+    const page = frame.contentDocument;
+    if (!page.documentElement) page.appendChild(page.createElement('html'));
+    page.documentElement.innerHTML = `<article data-testid="tweet">
+      <a href="https://x.com/carded/status/${id}"><time datetime="2026-12-01T00:00:00Z"></time></a>
+      <div data-testid="card.wrapper"><a href="https://t.co/cardlink">
+        <span>example.com</span><span>A card title</span></a></div></article>`;
+    say(frame.contentWindow, [
+      capturedTweet(id, 'carded', 'See this.', { card: { rest_id: 'c' } }),
+    ]);
+    assert.equal(await loading, 1, 'only the frame itself is heard');
+    assert.equal(dom.window.document.querySelector('iframe'), null);
+  } finally {
+    names.forEach((k) => (global[k] = prior[k]));
+  }
+  const model = quoteWithoutVideo(id, 'carded');
+  await exportPasses(model);
+  const quote = model.blocks.find((b) => b.kind === 'quote');
+  const card = quote.blocks.find((b) => b.kind === 'link-card');
+  assert.match(card.url, /t\.co\/cardlink/);
+  assert.ok(!quote.blocks.some((b) => b.reason === 'card'));
+});
+
 // REVIEW-TESTS-END
 
 if (failures) {

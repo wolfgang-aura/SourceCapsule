@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SourceCapsule - Save X/Twitter Threads & Articles as Markdown for LLMs + Offline HTML
 // @namespace    https://github.com/wolfgang-aura/SourceCapsule
-// @version      1.6.23
+// @version      1.7.0
 // @description  One click saves an X (Twitter) thread, Article, or post as clean Markdown for LLM context (Claude, ChatGPT) plus a self-contained offline HTML archive - images, video, and quoted posts embedded, with honest completeness reporting. Local-first, with optional expiring AI readable links.
 // @author       wolfgang-aura
 // @license      MIT
@@ -24,7 +24,6 @@
 // @connect      localhost
 // @connect      sourcecapsule-share.wolfgang-aura.workers.dev
 // @run-at       document-start
-// @noframes
 // @downloadURL  https://raw.githubusercontent.com/wolfgang-aura/SourceCapsule/main/sourcecapsule.user.js
 // @updateURL    https://raw.githubusercontent.com/wolfgang-aura/SourceCapsule/main/sourcecapsule.user.js
 // ==/UserScript==
@@ -255,6 +254,16 @@
     // (#92). Past it the export links onward to X. Ancestors are context the post does not
     // contain, so stopping here is a note, never a capture gap.
     replyContextMaxDepth: 8,
+    // Posts the page never received are opened on X in a hidden same-origin frame, one at a
+    // time (#121). Each limit ends in the same note as any other post that was not fetched.
+    postFrame: {
+      timeoutMs: 12000, // one post
+      settleMs: 2500, // wait for late data once X has answered with the conversation
+      detailMs: 1500, // wait for the conversation once the post itself is complete
+      pollMs: 150,
+      budgetMs: 60000, // one export
+      maxSilent: 2, // frames in a row that delivered nothing before giving up
+    },
     share: {
       // Hosted share service (Cloudflare Worker + R2). Point this at a local
       // `npm run dev:share` (http://127.0.0.1:8787) through the userscript-manager
@@ -268,7 +277,7 @@
   };
 
   const APP = 'SourceCapsule';
-  const VERSION = '1.6.23';
+  const VERSION = '1.7.0';
 
   // ===========================================================================
   // Small utilities
@@ -4538,6 +4547,7 @@
   ) {
     if (!assessment || assessment.verdict === 'clean') return assessment;
     if (pauseMs) await sleep(pauseMs);
+    resetPostFrames();
     recoverMissingQuoteSourcesFromCapture(model);
     // Permalink-missing quotes: retry the pool-based syndication matcher too -
     // the main pass may have lost it to a transient fetch failure.
@@ -7849,6 +7859,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     // Per-export cache: a stale payload from a previous export must never leak
     // into this one (the same post can gain/lose media between exports).
     syndicationSuccessCache.clear();
+    resetPostFrames();
     capturedNetworkVideoCandidates.forEach((candidate) => rememberVideoCandidate(candidate, 0));
   }
 
@@ -8143,7 +8154,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       const longer = (a, b) => ((b || '').length > (a || '').length ? b : a);
       merged = { ...old };
       ['text', 'media', 'urls'].forEach((key) => (merged[key] = longer(old[key], record[key])));
-      ['name', 'avatar', 'createdAt', 'replyId', 'replyHandle', 'quotedId'].forEach(
+      ['name', 'avatar', 'createdAt', 'replyId', 'replyHandle', 'quotedId', 'card'].forEach(
         (key) => (merged[key] = old[key] || record[key])
       );
       ['full', 'replyKnown', 'hasCard', 'previewOnly'].forEach(
@@ -8196,6 +8207,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       ...(record.note || record.previewOnly ? { note_tweet: { id: record.id } } : {}),
       capturedNote: record.note,
       cardUnread: capturedCardUnread(record),
+      ...(record.card ? { capturedCard: JSON.parse(JSON.stringify(record.card)) } : {}),
       textComplete: record.full && !record.previewOnly,
       replyUnknown: !record.replyId && !record.replyKnown,
       in_reply_to_status_id_str: record.replyId,
@@ -8206,7 +8218,11 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
 
   /** A poll or card whose contents the page data omits, with no link in the text to stand in. */
   function capturedCardUnread(record) {
-    return record.hasCard && !record.urls.some((u) => u && !isStatusPermalink(u.expanded_url));
+    return (
+      record.hasCard &&
+      !record.card &&
+      !record.urls.some((u) => u && !isStatusPermalink(u.expanded_url))
+    );
   }
 
   /** Whether the page data settles what this post quotes: the quoted post itself, or none. */
@@ -8220,29 +8236,145 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
   }
 
   /**
-   * One post by id, from the page's own data when that is complete, else from `fetchTweet`.
-   * If the lookup fails, page data that satisfies `enough` still answers, and otherwise the
-   * failure is thrown as before. The page data names a poll or link card without its
-   * contents, so a post with one asks the lookup first.
+   * One post by id: from the page's own data when that is complete, else from `fetchTweet`,
+   * else from X's own page for the post in a hidden frame. If all fail, page data that
+   * satisfies `enough` still answers, and otherwise the failure is thrown as before.
+   * `wanted` is what makes the frame worth opening when `enough` would settle for less.
+   * The page data names a poll or link card without its contents, so a post with one asks
+   * the lookup first.
    */
-  async function lookupTweet(id, fetchTweet, enough) {
-    const record = capturedTweets.get(String(id || ''));
-    if (
-      record &&
-      record.full &&
-      !record.hasCard &&
-      !record.previewOnly &&
-      capturedQuoteSettled(record) &&
-      enough(record)
-    ) {
-      return capturedTweetPayload(record);
-    }
+  async function lookupTweet(id, fetchTweet, enough, wanted = enough) {
+    const key = String(id || '');
+    const usable = (record) => !!record && enough(record);
+    const complete = (record) =>
+      usable(record) && wanted(record) && !record.previewOnly && capturedPostSettled(record);
+    let record = capturedTweets.get(key);
+    if (complete(record) && (!record.hasCard || record.card)) return capturedTweetPayload(record);
     try {
       return await fetchTweet(id);
     } catch (error) {
-      if (record && enough(record)) return capturedTweetPayload(record);
+      // A 404 is X saying the post is gone, so there is no page to open.
+      if (!complete(record) && !(error && error.status === 404)) {
+        await openMissingPost(key, complete);
+        record = capturedTweets.get(key);
+      }
+      if (usable(record)) return capturedTweetPayload(record);
       throw error;
     }
+  }
+
+  // --- Missing posts through X's own post page (#121) ---
+  // X answers the public by-id lookup with 403 and sends a page only part of a conversation.
+  // Its post page still works, so a hidden same-origin frame opens it and X's own app fetches
+  // the post with whatever session the reader has. This script, running in that frame, passes
+  // the responses up (relayFromPostFrame). A frame that stays empty means "not fetched",
+  // never that the post is gone.
+  const POST_FRAME_NAME = 'sourcecapsule-post-frame';
+  const POST_FRAME_SOURCE = `${APP}:post-frame`;
+  // Set by the browser bootstrap in the top window. Null in Node, where nothing can load.
+  let loadMissingPost = null;
+  let relayPostFrame = false;
+  let postFrames = { tried: new Set(), startedAt: 0, silent: 0 };
+
+  function resetPostFrames() {
+    postFrames = { tried: new Set(), startedAt: 0, silent: 0 };
+  }
+
+  /** Open one missing post at most once per export. Never throws: the caller re-reads the map. */
+  async function openMissingPost(id, satisfied) {
+    const limits = CONFIG.postFrame;
+    const state = postFrames;
+    if (!loadMissingPost || !/^\d+$/.test(id) || state.tried.has(id)) return;
+    if (state.silent >= limits.maxSilent) return;
+    if (!state.startedAt) state.startedAt = Date.now();
+    if (Date.now() - state.startedAt > limits.budgetMs) return;
+    state.tried.add(id);
+    try {
+      const delivered = await loadMissingPost(id, () => satisfied(capturedTweets.get(id)));
+      state.silent = delivered ? 0 : state.silent + 1;
+      if (!delivered) warn('X showed nothing for post', id, 'in the hidden frame');
+    } catch (error) {
+      state.silent += 1;
+      warn('could not open post', id, 'in the hidden frame -', error.message);
+    }
+  }
+
+  /**
+   * Keep only the posts a frame's response holds. tweetRecordsFromCapturedBody drops protected
+   * accounts; the note and quote-ref readers do not, so they never see a frame's response.
+   */
+  function absorbPostFramePayload(payload) {
+    if (!validateNetworkCapturePayload(payload) || payload.type !== 'response') return 0;
+    const records = tweetRecordsFromCapturedBody(payload.body);
+    records.forEach((record) => {
+      rememberCapturedTweet(record);
+      if (record.note) rememberCapturedNoteTweet(record.note);
+    });
+    return records.length;
+  }
+
+  /** A poll or link card the page data only names, read from the post as X rendered it. */
+  function readRenderedCard(doc, id) {
+    const record = capturedTweets.get(id);
+    if (!record || !capturedCardUnread(record)) return;
+    const article = pickAll(doc, CONFIG.selectors.tweet).find((el) => tweetStatusId(el) === id);
+    if (!article) return;
+    const quoteEls = findQuotedTweetEls(article);
+    const url = `https://x.com/${record.handle}/status/${id}`;
+    const card =
+      extractPollBlock(article, quoteEls, url) || extractLinkCard(article, quoteEls, url);
+    if (card) record.card = card;
+  }
+
+  /** Load X's page for one post in a hidden frame. Resolves to the number of posts delivered. */
+  async function loadPostInFrame(id, satisfied, limits = CONFIG.postFrame) {
+    const frame = document.createElement('iframe');
+    frame.name = POST_FRAME_NAME;
+    frame.src = `/i/status/${id}`;
+    frame.tabIndex = -1;
+    frame.setAttribute('aria-hidden', 'true');
+    // Inside the viewport and full size: X does not render a frame that is off screen.
+    frame.style.cssText =
+      'position:fixed;left:0;top:0;width:900px;height:900px;border:0;opacity:0;pointer-events:none;z-index:-1';
+    let delivered = 0;
+    let detailAt = 0;
+    let doneAt = 0;
+    const onMessage = (event) => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      const data = event.data;
+      if (!data || data.source !== POST_FRAME_SOURCE) return;
+      delivered += absorbPostFramePayload(data.payload);
+      if (/TweetDetail/i.test((data.payload && data.payload.url) || '')) detailAt = Date.now();
+    };
+    window.addEventListener('message', onMessage);
+    try {
+      const startedAt = Date.now();
+      document.body.appendChild(frame);
+      while (Date.now() - startedAt < limits.timeoutMs) {
+        await sleep(limits.pollMs);
+        try {
+          readRenderedCard(frame.contentDocument, id);
+        } catch {
+          /* the frame is between documents */
+        }
+        const now = Date.now();
+        if (satisfied()) {
+          // The conversation usually brings the next post up as well, which saves a frame.
+          doneAt = doneAt || now;
+          if (detailAt || now - doneAt >= limits.detailMs) break;
+        } else if (detailAt && now - detailAt >= limits.settleMs) break;
+      }
+    } finally {
+      window.removeEventListener('message', onMessage);
+      frame.remove();
+    }
+    return delivered;
+  }
+
+  /** In the hidden frame: hand a response to the page that opened it instead of keeping it. */
+  function relayFromPostFrame(payload) {
+    window.parent.postMessage({ source: POST_FRAME_SOURCE, payload }, location.origin);
+    return [];
   }
 
   /**
@@ -8634,6 +8766,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       networkCapturePayloadSignatures.delete(networkCapturePayloadSignatures.values().next().value);
     }
     if (payload.type !== 'response') return [];
+    if (relayPostFrame) return relayFromPostFrame(payload);
     networkCaptureDiagnostics.responsesSeen += 1;
     rememberNetworkCaptureUrl(payload.url || '');
     if (payload.truncated === true) {
@@ -9242,6 +9375,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     syndicationLinkBlocks(t, sourceUrl).forEach((b) => blocks.push(b));
     const poll = syndicationPollBlock(t, sourceUrl);
     if (poll) blocks.push(poll);
+    else if (t.capturedCard) blocks.push(t.capturedCard);
     if (t.quoted_tweet) {
       blocks.push(
         isSyndicationTombstone(t.quoted_tweet)
@@ -9510,7 +9644,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     onProgress && onProgress(0, statusIds.size);
     for (const statusId of statusIds) {
       try {
-        const data = await fetchTweet(statusId);
+        const data = await lookupTweet(statusId, fetchTweet, capturedQuoteSettled);
         syndicationRelationCandidates(data).forEach((candidate) => candidates.push(candidate));
       } catch (error) {
         warn('embedded-post source recovery failed for', statusId, '-', error.message);
@@ -9745,6 +9879,9 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     });
     const recovered =
       additions.filter((block) => ['image', 'video'].includes(block.kind)).length + merged;
+    if (data.capturedCard && !segment.some((b) => b.kind === 'link-card' || b.kind === 'poll')) {
+      additions.push(data.capturedCard);
+    }
 
     // External links: X strips a card's URL from the visible text, so a
     // lazily-lost card means the link exists ONLY in entities.urls.
@@ -10061,7 +10198,12 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
         try {
           // Full fetch first: the inline `parent` payload is a slimmer shape that can lack
           // media; fall back to it only when the id fetch fails.
-          parentData = await lookupTweet(hop.id, fetchTweet, () => true);
+          parentData = await lookupTweet(
+            hop.id,
+            fetchTweet,
+            () => true,
+            (record) => !!record.replyId || record.replyKnown
+          );
         } catch (e) {
           warn('reply-context fetch failed for', hop.id, '-', e.message);
           parentData = hop.inline;
@@ -10327,6 +10469,12 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     }
     if (!data.note_tweet) quote.textComplete = true;
     if (data.cardUnread) quote.cardUnread = true;
+    if (
+      data.capturedCard &&
+      !quote.blocks.some((b) => b.kind === 'link-card' || b.kind === 'poll')
+    ) {
+      quote.blocks.push(data.capturedCard);
+    }
   }
 
   /** Reader-facing text for a quote chain the export stopped following. */
@@ -14116,13 +14264,23 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
 
   // Browser bootstrap (guarded so the pure engine can be required from Node).
   if (typeof document !== 'undefined') {
-    installNetworkCaptureBridge();
-    installSsrStreamCapture();
-    const doInit = () => initPageLanguage().then(init).catch(init);
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', doInit);
+    if (window.top !== window.self) {
+      // In a frame there is no UI. Only the frame loadPostInFrame opened does anything.
+      if (window.name === POST_FRAME_NAME) {
+        relayPostFrame = true;
+        installNetworkCaptureBridge();
+        installSsrStreamCapture();
+      }
     } else {
-      doInit();
+      loadMissingPost = loadPostInFrame;
+      installNetworkCaptureBridge();
+      installSsrStreamCapture();
+      const doInit = () => initPageLanguage().then(init).catch(init);
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', doInit);
+      } else {
+        doInit();
+      }
     }
   }
 
@@ -14130,6 +14288,12 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
   // `module` does not exist in the userscript sandbox, so this is a no-op there.
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
+      loadPostInFrame,
+      absorbPostFramePayload,
+      resetPostFrames,
+      setMissingPostLoader: (loader) => {
+        loadMissingPost = loader;
+      },
       ssrPayloadsFromScriptText,
       captureSsrScript,
       snowflakeIsoTime,

@@ -103,7 +103,13 @@ to the SourceCapsule sharing host only for the optional sharing feature. The `ac
 permission lets the toolbar popup communicate with the active supported X tab after the user
 interacts with the extension.
 
-SourceCapsule does not load or execute remotely hosted JavaScript or WebAssembly. Remote requests
+When an export needs a parent or quoted post that X did not send to the open page, SourceCapsule
+opens that post on X in a hidden frame of the same tab and removes the frame when it is done. X
+receives that visit like any other visit from the user's browser, with the user's X session if
+they are signed in. Posts by protected accounts read this way are left out of the export.
+
+SourceCapsule itself does not load or execute remotely hosted JavaScript or WebAssembly. The
+hidden frame is X's own page and runs X's own code, like the tab around it. Remote requests
 retrieve content or media data, not executable extension code.
 
 ## Limited Use

@@ -11,6 +11,8 @@
   // (installUnsafeWindowNetworkCapture, networkCaptureBridgeSource).
   const RATE_WINDOW_MS = 10000;
   const MAX_PER_WINDOW = 100;
+  // In frames, only the one the userscript opens for a missing post (POST_FRAME_NAME).
+  if (window.top !== window.self && window.name !== 'sourcecapsule-post-frame') return;
   if (window.__SourceCapsuleExtensionBridgeInstalled) return;
   window.__SourceCapsuleExtensionBridgeInstalled = true;
 
