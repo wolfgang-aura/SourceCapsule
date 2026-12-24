@@ -51,9 +51,18 @@ CI (`.github/workflows/lint.yml`) runs lint + format check + `npm test` on push/
    `legacy.full_text`; for replies, also not nested inside a quote). Records only accumulate.
    Posts by protected accounts are never recorded: the signed-in reader sees them, a public link
    must not. A card X names without contents becomes a `card` note, and a gap outside context.
+   **Hidden post frame** (#121, `openMissingPost` → `loadPostInFrame`): a same-origin iframe of
+   X's own `/i/status/<id>` page, named `sourcecapsule-post-frame`. The script inside it only
+   relays response bodies to the parent (`relayFromPostFrame`) and draws no UI; in every other
+   frame all scripts must stay inert. It needs `all_frames` in the manifest and no `@noframes`.
+   The frame uses the reader's X session, so its bodies go ONLY to `absorbPostFramePayload`,
+   never to the note or quote-ref readers, which do not drop protected accounts. A 404 never
+   opens a frame. Limits are in `CONFIG.postFrame`; an empty frame means "not fetched". The frame
+   must stay inside the viewport at full size, or X does not render it. Do not replace it with
+   calls to X's API using the page's tokens.
 3. **Syndication layer** (tweet-result has answered 403 since December 2026, so `lookupTweet`
-   asks `capturedTweets` first and uses page data again if the fetch fails; a 403 is not retried
-   and never means the post is gone): each embedded/quoted tweet is re-fetched by id from
+   asks `capturedTweets` first, then the fetch, then **the hidden post frame**, then whatever
+   page data it has; a 403 is not retried and never means the post is gone): each embedded/quoted tweet is re-fetched by id from
    `cdn.syndication.twimg.com/tweet-result` (with retry + backoff; 404 stops early) and
    its quote card is rebuilt from that authoritative data (`enrichQuotesViaSyndication` →
    `syndicationToQuoteBlock`). Runs AFTER capture-based recovery so most quote permalinks
@@ -332,6 +341,6 @@ the finished AI readable link as JSON, with no clicks, prompts, or clipboard use
 Batch/bookmark export, **in-app settings panel** (manager menu commands only — see Export modes),
 HLS reassembly, OCR/transcripts, AI-generated summaries/media descriptions, hosted dashboard,
 accounts/billing/permanent-link quotas, Chrome Web Store publication, guaranteed complete capture
-of arbitrarily long threads, and active fetching of long-form (“note”) post text (recovery is
-passive-only: the full text is used when X already delivered it to the browser; otherwise the
-preview stays flagged truncated).
+of arbitrarily long threads, and fetching a post only for its long-form (“note”) text (the full
+text is used when X delivered it to the page or to a hidden post frame; otherwise the preview
+stays flagged truncated).

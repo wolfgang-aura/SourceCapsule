@@ -137,7 +137,9 @@
   // other reason to start: the CLI cannot reach it, because the host it would talk to is
   // only spawned by the worker itself. The message needs no handler; starting is the point.
   try {
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+    // The hidden post frame is part of a page that already said hello.
+    const framed = typeof window !== 'undefined' && window.top !== window.self;
+    if (!framed && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
       chrome.runtime.sendMessage({ type: 'sourcecapsule:hello' }, () => {
         void chrome.runtime.lastError; // no listener answers this; ignore the noise
       });

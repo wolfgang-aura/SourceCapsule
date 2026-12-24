@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-24
+
+### Added
+
+- Exports can fetch posts X left off the page (#121). X sends only part of a conversation, so a
+  reply to a reply lost the earlier posts and a long quote chain stopped short. SourceCapsule now
+  opens each missing post on X in a hidden frame of the same tab, reads it, and removes the frame.
+  X sees this as a visit from your browser, with your X session if you are signed in. An export
+  opens each post at most once, starts no new frame after 60 seconds, and stops after two in a
+  row come back empty.
+- Polls and link cards on parent and quoted posts are read from the same frame. Before, the
+  export could only say that one was there.
+
+### Changed
+
+- The extension's scripts now run in frames on X, and the userscript no longer has `@noframes`.
+  In any frame except its own hidden one they do nothing.
+- Posts by protected accounts are never copied from the hidden frame. A post X does not show is
+  still reported as not fetched, never as deleted.
+
 ## [1.6.23] - 2026-12-24
 
 ### Fixed

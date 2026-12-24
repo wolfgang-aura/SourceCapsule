@@ -491,6 +491,10 @@ assert.ok(
     (entry) => entry.world === 'MAIN' && entry.js.includes('page-bridge.js')
   )
 );
+assert.ok(
+  manifest.content_scripts.every((entry) => entry.all_frames === true),
+  'both scripts must run in the hidden post frame (#121)'
+);
 assert.equal(manifest.action.default_popup, 'popup.html');
 const packagedText = expectedFiles
   .map((name) => fs.readFileSync(path.join(out, name), 'utf8'))

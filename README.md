@@ -388,9 +388,14 @@ capture at a time. Timeouts are bounded at every hop and the URL is validated ag
 
 An archive never claims more than it actually preserved. Missing media, preview-only long-form
 quotes, and incomplete video are visible in both the rendered output and manifest. For long-form
-(note) posts, SourceCapsule recovers the full text when X has already delivered it to your
-browser while the page was open (no extra requests); otherwise the preview is clearly flagged
-as truncated.
+(note) posts, SourceCapsule recovers the full text when X has delivered it to your browser;
+otherwise the preview is clearly flagged as truncated.
+
+X sends a page only part of a conversation. When a post above a reply, or deeper in a chain of
+quotes, is missing, the export opens that post on X in a hidden frame of the same tab, reads it,
+and removes the frame. X loads it with your own X session, as if you had opened the post
+yourself. Posts by protected accounts are left out. If X shows nothing, the export says the post
+could not be fetched.
 
 ## Settings
 
