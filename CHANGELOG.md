@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.23] - 2026-12-24
+
+### Fixed
+
+- A quoted post keeps its images and video when X refuses the by-id lookup. SourceCapsule now
+  reads them from the data X already sent to the page (#121).
+
 ## [1.6.22] - 2026-12-24
 
 ### Fixed

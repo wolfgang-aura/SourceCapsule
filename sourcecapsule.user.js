@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SourceCapsule - Save X/Twitter Threads & Articles as Markdown for LLMs + Offline HTML
 // @namespace    https://github.com/wolfgang-aura/SourceCapsule
-// @version      1.6.22
+// @version      1.6.23
 // @description  One click saves an X (Twitter) thread, Article, or post as clean Markdown for LLM context (Claude, ChatGPT) plus a self-contained offline HTML archive - images, video, and quoted posts embedded, with honest completeness reporting. Local-first, with optional expiring AI readable links.
 // @author       wolfgang-aura
 // @license      MIT
@@ -268,7 +268,7 @@
   };
 
   const APP = 'SourceCapsule';
-  const VERSION = '1.6.22';
+  const VERSION = '1.6.23';
 
   // ===========================================================================
   // Small utilities
@@ -4547,7 +4547,7 @@
     for (const quote of collectRepairableQuotes(model.blocks)) {
       const id = statusIdFromUrl(quote.sourceUrl);
       try {
-        const data = await fetchTweet(id);
+        const data = await lookupTweet(id, fetchTweet, capturedPostSettled);
         if (data && data.user && (data.__typename === 'Tweet' || data.text != null)) {
           const fresh = mergeQuoteAfterSyndication(quote, syndicationToQuoteBlock(data));
           quote.author = fresh.author;
@@ -9536,8 +9536,8 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
   }
 
   /**
-   * Replace each top-level quote block's content with authoritative syndication
-   * data (by status id). On any failure the original DOM-extracted quote is kept.
+   * Replace each top-level quote block's content with authoritative data (by status id),
+   * from the page's own data or the syndication lookup. On any failure the original DOM-extracted quote is kept.
    */
   async function enrichQuotesViaSyndication(model, onProgress, fetchTweet = fetchTweetSyndication) {
     const quotes = model.blocks.filter((b) => b.kind === 'quote' && b.sourceUrl);
@@ -9551,7 +9551,17 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       const id = statusIdFromUrl(q.sourceUrl);
       if (id) {
         try {
-          const data = await fetchTweet(id);
+          let data;
+          try {
+            data = await lookupTweet(id, fetchTweet, capturedPostSettled);
+          } catch (error) {
+            // Partial page data still holds media the card never mounted. Use it, and say
+            // the post was not cross-checked.
+            const record = error && error.status === 404 ? null : capturedTweets.get(id);
+            if (!record) throw error;
+            data = capturedTweetPayload(record);
+            recordSyndicationUnchecked(model, id, error);
+          }
           if (isSyndicationTombstone(data) && isEmptyCard(q)) {
             tombstones.set(q, syndicationTombstoneBlock(data, q.sourceUrl));
           } else if (isSyndicationTombstone(data) && q.blocks && q.blocks.length) {
@@ -9565,7 +9575,8 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
             if (statusIdFromUrl(fresh.sourceUrl)) q.sourceUrl = fresh.sourceUrl;
             q.truncated = fresh.truncated;
             // Its own payload, so no note_tweet means the text is the whole post (#107).
-            q.textComplete = !fresh.truncated;
+            // A thin page copy cannot vouch for that.
+            q.textComplete = !fresh.truncated && data.textComplete !== false;
             // Long-form quote: syndication only has the preview, but the network capture
             // may hold the full text X's web app already delivered to this browser.
             if (q.truncated) recoverQuoteNoteText(q, getCapturedNoteTweet(id));
