@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SourceCapsule - Save X/Twitter Threads & Articles as Markdown for LLMs + Offline HTML
 // @namespace    https://github.com/wolfgang-aura/SourceCapsule
-// @version      1.6.20
+// @version      1.6.21
 // @description  One click saves an X (Twitter) thread, Article, or post as clean Markdown for LLM context (Claude, ChatGPT) plus a self-contained offline HTML archive - images, video, and quoted posts embedded, with honest completeness reporting. Local-first, with optional expiring AI readable links.
 // @author       wolfgang-aura
 // @license      MIT
@@ -268,7 +268,7 @@
   };
 
   const APP = 'SourceCapsule';
-  const VERSION = '1.6.20';
+  const VERSION = '1.6.21';
 
   // ===========================================================================
   // Small utilities
@@ -3858,7 +3858,7 @@
         )}${
           href
             ? ` <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${
-                b.reason === 'partial' ? 'Open on X' : 'Continue on X'
+                b.reason ? 'Open on X' : 'Continue on X'
               } &rarr;</a>`
             : ''
         }</p>`;
@@ -7792,6 +7792,11 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
   // { quotedId, quotedHandle }. Survives SPA navigations, capped like note tweets.
   const capturedQuotedRefs = new Map();
   const CAPTURED_QUOTED_REFS_MAX = 600;
+  // Whole posts read from the same payloads: text, author, media, links, and the ids of the
+  // post each one answers and quotes. X refuses the by-id lookup with HTTP 403 since
+  // December 2026, so this is what rebuilds a reply's parent (#121). Keyed by status id.
+  const capturedTweets = new Map();
+  const CAPTURED_TWEETS_MAX = 1000;
   // Reply ids passively inventoried from SearchTimeline responses X fetched for its own
   // Latest-search UI. These let the reply probe distinguish a DOM miss from a reply whose
   // identity X never delivered at all. Keyed by `<conversationId>:<statusId>`.
@@ -7809,6 +7814,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     candidates: 0,
     noteTweets: 0,
     quotedRefs: 0,
+    tweets: 0,
     searchTimelineReplies: 0,
     truncatedResponses: 0,
     lastTruncatedUrl: '',
@@ -8021,7 +8027,206 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
   }
 
   function getCapturedNoteTweet(statusId) {
-    return capturedNoteTweets.get(String(statusId || '')) || null;
+    const id = String(statusId || '');
+    const record = capturedTweets.get(id);
+    return capturedNoteTweets.get(id) || (record && record.note) || null;
+  }
+
+  /**
+   * Every readable post in a captured GraphQL body, as capturedTweets records (#121).
+   * Reads X's December 2026 shape (`details`, `media_entities2`, `reply_to_results`) and the
+   * older `legacy` one. Stubs with no text or author are skipped.
+   *
+   * X sends thinner copies of a post beside the whole one, and those drop links to other
+   * posts. So a link that is present is always true, but a missing one only means "none" on
+   * a whole copy (`full`), and for replies only on one that is not a quote inside another
+   * post (`replyKnown`).
+   */
+  function tweetRecordsFromCapturedBody(body) {
+    const raw = String(body || '').trim();
+    if (!raw || (raw[0] !== '{' && raw[0] !== '[') || !/full_text/.test(raw)) return [];
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+    const out = [];
+    const idOf = (results) => {
+      const result = (results && results.result && (results.result.tweet || results.result)) || {};
+      return String((results && results.rest_id) || result.rest_id || '');
+    };
+    const read = (item, nested) => {
+      const legacy = item.legacy || {};
+      const details = item.details || {};
+      const id = String(item.rest_id || '');
+      const text = String(details.full_text || legacy.full_text || '');
+      const userResult = item.core && item.core.user_results && item.core.user_results.result;
+      const handle = screenNameFromUserResult(userResult);
+      if (!/^\d+$/.test(id) || !text || !/^[A-Za-z0-9_]{1,15}$/.test(handle)) return;
+      const user = userResult.user || userResult;
+      const noteResult =
+        item.note_tweet &&
+        ((item.note_tweet.note_tweet_results && item.note_tweet.note_tweet_results.result) ||
+          item.note_tweet);
+      const noteText = noteResult && typeof noteResult.text === 'string' ? noteResult.text : '';
+      const legacyMedia =
+        (legacy.extended_entities && legacy.extended_entities.media) ||
+        (legacy.entities && legacy.entities.media);
+      const list = (...values) => values.find((v) => Array.isArray(v) && v.length) || [];
+      const created = Number(details.created_at_ms);
+      const full = item.__isTweetResult === 'Tweet' || !!legacy.full_text;
+      out.push({
+        id,
+        full,
+        replyKnown: full && !nested,
+        text,
+        name: (user.core && user.core.name) || (user.legacy && user.legacy.name) || '',
+        handle,
+        avatar:
+          (user.avatar && user.avatar.image_url) ||
+          (user.legacy && user.legacy.profile_image_url_https) ||
+          '',
+        createdAt: safeIsoTime(created > 0 ? created : legacy.created_at || ''),
+        media: list(item.media_entities2, legacyMedia),
+        urls: list(item.url_entities, legacy.entities && legacy.entities.urls),
+        note: noteText
+          ? { id, text: noteText, urls: list(noteResult.entity_set && noteResult.entity_set.urls) }
+          : null,
+        previewOnly: !!item.note_tweet && !noteText,
+        replyId: String(
+          legacy.in_reply_to_status_id_str ||
+            (item.reply_to_results && item.reply_to_results.rest_id) ||
+            ''
+        ),
+        replyHandle: String(
+          legacy.in_reply_to_screen_name ||
+            screenNameFromUserResult(
+              item.reply_to_user_results && item.reply_to_user_results.result
+            )
+        ),
+        quotedId:
+          String(legacy.quoted_status_id_str || '') ||
+          idOf(item.quoted_status_result || item.quoted_tweet_results),
+        hasCard: !!item.card,
+      });
+    };
+    const walk = (item, nested) => {
+      if (!item || typeof item !== 'object') return;
+      if (Array.isArray(item)) {
+        item.forEach((child) => walk(child, nested));
+        return;
+      }
+      if (item.rest_id && item.core) read(item, nested);
+      Object.keys(item).forEach((key) => walk(item[key], nested || /quoted_/.test(key)));
+    };
+    walk(data, false);
+    return out;
+  }
+
+  /** Content only accumulates: a thin or partial later copy never erases what is held. */
+  function rememberCapturedTweet(record) {
+    if (!record || !record.id) return;
+    const old = capturedTweets.get(record.id);
+    let merged = record;
+    if (old) {
+      const longer = (a, b) => ((b || '').length > (a || '').length ? b : a);
+      merged = { ...old };
+      ['text', 'media', 'urls'].forEach((key) => (merged[key] = longer(old[key], record[key])));
+      ['name', 'avatar', 'createdAt', 'replyId', 'replyHandle', 'quotedId'].forEach(
+        (key) => (merged[key] = old[key] || record[key])
+      );
+      ['full', 'replyKnown', 'hasCard', 'previewOnly'].forEach(
+        (key) => (merged[key] = old[key] || record[key])
+      );
+      merged.note =
+        old.note && record.note
+          ? longer(old.note.text, record.note.text) === old.note.text
+            ? old.note
+            : record.note
+          : old.note || record.note;
+      // Re-inserting keeps a post that is still on screen away from the eviction end.
+      capturedTweets.delete(record.id);
+    } else if (capturedTweets.size >= CAPTURED_TWEETS_MAX) {
+      capturedTweets.delete(capturedTweets.keys().next().value);
+    }
+    capturedTweets.set(record.id, merged);
+    networkCaptureDiagnostics.tweets = capturedTweets.size;
+  }
+
+  /**
+   * A captured post in the shape the by-id lookup returned, so every pass reads both alike.
+   * Like that payload it carries ONE level of quoted_tweet; the chain pass takes it further.
+   */
+  function capturedTweetPayload(record, { withQuote = true } = {}) {
+    let text = record.text;
+    if (record.media.length) {
+      // The link to a post's own media trails its text and is in no entity list.
+      const known = new Set(record.urls.map((u) => u && u.url));
+      for (;;) {
+        const tail = /\s*(https:\/\/t\.co\/\w+)\s*$/.exec(text);
+        if (!tail || known.has(tail[1])) break;
+        text = text.slice(0, tail.index);
+      }
+    }
+    const quoted = withQuote && record.quotedId ? capturedTweets.get(record.quotedId) : null;
+    return {
+      __typename: 'Tweet',
+      id_str: record.id,
+      text,
+      created_at: record.createdAt,
+      user: {
+        name: record.name,
+        screen_name: record.handle,
+        profile_image_url_https: record.avatar,
+      },
+      entities: { urls: record.urls },
+      mediaDetails: record.media,
+      ...(record.note || record.previewOnly ? { note_tweet: { id: record.id } } : {}),
+      capturedNote: record.note,
+      cardUnread: record.hasCard,
+      textComplete: record.full && !record.previewOnly,
+      replyUnknown: !record.replyId && !record.replyKnown,
+      in_reply_to_status_id_str: record.replyId,
+      in_reply_to_screen_name: record.replyHandle,
+      ...(quoted ? { quoted_tweet: capturedTweetPayload(quoted, { withQuote: false }) } : {}),
+    };
+  }
+
+  /** Whether the page data settles what this post quotes: the quoted post itself, or none. */
+  function capturedQuoteSettled(record) {
+    return record.quotedId ? capturedTweets.has(record.quotedId) : record.full;
+  }
+
+  /** Enough page data to cross-check a post: a whole copy whose quote, if any, is held too. */
+  function capturedPostSettled(record) {
+    return record.full && capturedQuoteSettled(record);
+  }
+
+  /**
+   * One post by id, from the page's own data when that is complete, else from `fetchTweet`.
+   * If the lookup fails, page data that satisfies `enough` still answers, and otherwise the
+   * failure is thrown as before. The page data names a poll or link card without its
+   * contents, so a post with one asks the lookup first.
+   */
+  async function lookupTweet(id, fetchTweet, enough) {
+    const record = capturedTweets.get(String(id || ''));
+    if (
+      record &&
+      record.full &&
+      !record.hasCard &&
+      !record.previewOnly &&
+      capturedQuoteSettled(record) &&
+      enough(record)
+    ) {
+      return capturedTweetPayload(record);
+    }
+    try {
+      return await fetchTweet(id);
+    } catch (error) {
+      if (record && enough(record)) return capturedTweetPayload(record);
+      throw error;
+    }
   }
 
   /**
@@ -8441,6 +8646,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       quotedRefs.forEach(rememberCapturedQuotedRef);
       log('captured quoted-post refs for', quotedRefs.length, 'parent(s) from', payload.url || '');
     }
+    tweetRecordsFromCapturedBody(payload.body || '').forEach(rememberCapturedTweet);
     // "Interesting" is the signal that passive capture saw X's own data for this page,
     // which the unattended wait and its warning rely on. A plain text post carries no
     // video, note or quote, so a TweetDetail / TweetResultByRestId body counts by itself.
@@ -8821,7 +9027,8 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
    * Retrying wrapper - EVERY quote-recovery and thread-media layer depends on
    * this endpoint, so a transient failure here used to silently degrade a quote
    * card to whatever the DOM scrape produced (often nothing). 404 is
-   * authoritative (deleted/protected post): retrying cannot succeed, stop early.
+   * authoritative (deleted/protected post): retrying cannot succeed, stop early. A 403 is X
+   * refusing the lookup itself (#121): also not worth a retry, but it says nothing about the post.
    */
   async function fetchTweetSyndication(id) {
     const key = String(id);
@@ -8835,7 +9042,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
         return result;
       } catch (error) {
         lastError = error;
-        if (error.status === 404) break;
+        if (error.status === 404 || error.status === 403) break;
         if (attempt < attempts) {
           const factor = error.status === 429 ? CONFIG.rateLimitBackoffFactor : 1;
           await sleep(CONFIG.syndicationFetchRetryBaseMs * attempt * factor);
@@ -9026,7 +9233,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
           : syndicationToQuoteBlock(t.quoted_tweet)
       );
     }
-    return {
+    const quote = {
       kind: 'quote',
       author: {
         name: user.name || '',
@@ -9041,6 +9248,13 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       // definitive truncation signal (not a guess), so mark it for honest reporting.
       truncated: !!t.note_tweet,
     };
+    // Page data holds the full long-form text, so the preview above is replaced at once.
+    recoverQuoteNoteText(quote, t.capturedNote);
+    if (t.textComplete) quote.textComplete = true;
+    if (t.cardUnread && !blocks.some((b) => b.kind === 'link-card' || b.kind === 'poll')) {
+      quote.cardUnread = true;
+    }
+    return quote;
   }
 
   /**
@@ -9643,7 +9857,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       const { block: marker, index } = markers[i];
       const end = i + 1 < markers.length ? markers[i + 1].index : model.blocks.length;
       try {
-        const data = await fetchTweet(marker.statusId);
+        const data = await lookupTweet(marker.statusId, fetchTweet, capturedPostSettled);
         if (data && (data.__typename === 'Tweet' || data.text != null)) {
           const applied = applySyndicationDataToSegment(
             model,
@@ -9725,7 +9939,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     if (!statusId) return model;
     onProgress && onProgress(0, 1);
     try {
-      const data = await fetchTweet(statusId);
+      const data = await lookupTweet(statusId, fetchTweet, capturedPostSettled);
       if (data && (data.__typename === 'Tweet' || data.text != null)) {
         const applied = applySyndicationDataToSegment(
           model,
@@ -9797,7 +10011,9 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     const ancestors = []; // nearest first
     onProgress && onProgress(0, 1);
     try {
-      let hop = nextHop(await fetchTweet(rootId));
+      let hop = nextHop(
+        await lookupTweet(rootId, fetchTweet, (record) => !!record.replyId || record.replyKnown)
+      );
       const seen = new Set([rootId]);
       while (hop.id && !seen.has(hop.id) && !capturedIds.has(hop.id)) {
         if (ancestors.length >= maxDepth) {
@@ -9820,7 +10036,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
         try {
           // Full fetch first: the inline `parent` payload is a slimmer shape that can lack
           // media; fall back to it only when the id fetch fails.
-          parentData = await fetchTweet(hop.id);
+          parentData = await lookupTweet(hop.id, fetchTweet, () => true);
         } catch (e) {
           warn('reply-context fetch failed for', hop.id, '-', e.message);
           parentData = hop.inline;
@@ -9848,7 +10064,16 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
               statusId: hop.id,
             });
           }
+          noteUnreadCards(card);
           ancestors.push(card);
+          if (parentData.replyUnknown) {
+            ancestors.push({
+              kind: 'reply-context-note',
+              replyContext: true,
+              reason: 'above-unknown',
+              statusId: hop.id,
+            });
+          }
           hop = nextHop(parentData);
         } else {
           // We KNOW there is a post here (X named it). Say "gone" only when X answered
@@ -9891,6 +10116,18 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     return model;
   }
 
+  /** Say so where a context card, or a post it quotes, had a poll or link card we cannot read. */
+  function noteUnreadCards(quote) {
+    (quote.blocks || []).filter((b) => b.kind === 'quote').forEach(noteUnreadCards);
+    if (!quote.cardUnread) return;
+    quote.blocks.push({
+      kind: 'reply-context-note',
+      replyContext: true,
+      reason: 'card',
+      statusId: statusIdFromUrl(quote.sourceUrl),
+    });
+  }
+
   /** Reader-facing text for a conversation the reply-context walk stopped climbing. */
   function replyContextNoteText(b) {
     if (b.reason === 'unchecked') {
@@ -9900,6 +10137,12 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     }
     if (b.reason === 'partial') {
       return `Post ${b.statusId || ''} could not be fetched in full, so it is shown from the reply's own copy of it: its text, without its media.`;
+    }
+    if (b.reason === 'card') {
+      return `The poll or link card on post ${b.statusId || ''} could not be read, so it is not shown here.`;
+    }
+    if (b.reason === 'above-unknown') {
+      return `Could not check whether post ${b.statusId || ''} replies to another, so any conversation above it is not shown.`;
     }
     return `Earlier conversation not included: this export keeps the ${
       b.limit || CONFIG.replyContextMaxDepth
@@ -9965,7 +10208,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       const { quote, depth, path } = leaves.shift();
       const id = statusIdFromUrl(quote.sourceUrl);
       try {
-        const data = await fetchTweet(id);
+        const data = await lookupTweet(id, fetchTweet, capturedQuoteSettled);
         applyLeafPayloadToQuote(quote, data, lookupNote(id));
         const qt = data && data.quoted_tweet;
         const nextId = qt ? String(qt.id_str || data.quoted_status_id_str || '') : '';
@@ -13313,7 +13556,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       // likewise mandatory: an ordinary page of text-only replies matches none
       // of the media/note/quote terms, so without it the reply archive would
       // silently never see the SearchTimeline/TweetDetail bodies it is built on.
-      body: /video_info|variants|video\.twimg\.com|amplify_video|ext_tw_video|tweet_video|note_tweet|quoted_status|conversation_id_str/i,
+      body: /video_info|variants|video\.twimg\.com|amplify_video|ext_tw_video|tweet_video|note_tweet|quoted_status|conversation_id_str|full_text/i,
       url: /\/graphql\/|\/i\/api\/|TweetDetail|TweetResult|Article|UserTweets|HomeTimeline|SearchTimeline/i,
       contentType: /json|javascript|text/i,
     };
@@ -13483,7 +13726,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
         return true;
       };
       const bodyPattern = new RegExp(
-        'video_info|variants|video\\.twimg\\.com|amplify_video|ext_tw_video|tweet_video|note_tweet|quoted_status|conversation_id_str',
+        'video_info|variants|video\\.twimg\\.com|amplify_video|ext_tw_video|tweet_video|note_tweet|quoted_status|conversation_id_str|full_text',
         'i'
       );
       const urlPattern = new RegExp(

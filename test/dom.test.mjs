@@ -6813,6 +6813,268 @@ check('posts in the photo viewer side panel get single-post controls', () => {
   }
 });
 
+// --- Reply context from the page's own data when X refuses the by-id lookup (#121) ---
+// Shapes follow TweetDetail as X served it in December 2026; every name and id is invented.
+const capturedUser = (name, handle) => ({
+  user_results: {
+    result: {
+      avatar: { image_url: 'https://pbs.twimg.com/profile_images/1/' + handle + '_normal.jpg' },
+      core: { name, screen_name: handle },
+    },
+  },
+});
+const capturedTweet = (id, handle, text, extra = {}) => ({
+  __isTweetResult: 'Tweet',
+  __typename: 'Tweet',
+  rest_id: id,
+  core: capturedUser('Name ' + handle, handle),
+  details: { created_at_ms: 1792193820000, full_text: text },
+  legacy: { entities: {}, lang: 'en' },
+  media_entities2: [],
+  url_entities: [],
+  ...extra,
+});
+const capturedReplyTo = (id, handle) => ({
+  reply_to_results: { rest_id: id, result: { __typename: 'Tweet', legacy: {} } },
+  reply_to_user_results: { result: { core: { screen_name: handle } } },
+});
+const deliverTweetDetail = (tweets, url = 'https://api.x.com/graphql/q/TweetDetail') =>
+  engine.handleNetworkCapturePayload({
+    source: 'SourceCapsule:network-capture',
+    contractVersion: 1,
+    type: 'response',
+    transport: 'test',
+    url,
+    body: JSON.stringify({
+      data: {
+        threaded_conversation_with_injections_v2: {
+          instructions: [
+            {
+              entries: tweets.map((result) => ({
+                content: { itemContent: { tweet_results: { rest_id: result.rest_id, result } } },
+              })),
+            },
+          ],
+        },
+      },
+    }),
+  });
+const refusedLookup = async () => {
+  const error = new Error('syndication: HTTP 403');
+  error.status = 403;
+  throw error;
+};
+const replyModel = (id) => ({
+  type: 'post',
+  title: 'Reply',
+  author: { name: 'Replier', handle: '@replier' },
+  sourceUrl: 'https://x.com/replier/status/' + id,
+  exportedAt: '2026-12-24T00:00:00.000Z',
+  blocks: [{ kind: 'paragraph', html: 'My answer.' }],
+});
+
+await checkAsync('a refused lookup rebuilds the parent from the page data (#121)', async () => {
+  const fullNote = 'Long quoted text that keeps going well past the preview.';
+  const quoted = capturedTweet(
+    '9100001',
+    'quoted_one',
+    'Long quoted text https://t.co/quotemedia',
+    {
+      note_tweet: {
+        note_tweet_results: { result: { text: fullNote, entity_set: { urls: [] } } },
+      },
+      media_entities2: [
+        {
+          type: 'video',
+          media_url_https: 'https://pbs.twimg.com/amplify_video_thumb/77/img/a.jpg',
+          original_info: { width: 1280, height: 720 },
+          video_info: {
+            duration_millis: 5000,
+            variants: [
+              {
+                bitrate: 832000,
+                content_type: 'video/mp4',
+                url: 'https://video.twimg.com/amplify_video/77/vid/avc1/640x360/a.mp4',
+              },
+            ],
+          },
+        },
+      ],
+    }
+  );
+  const parent = capturedTweet(
+    '9100002',
+    'parent_one',
+    'Profit &amp; loss, see https://t.co/article https://t.co/parentpic',
+    {
+      quoted_tweet_results: { rest_id: '9100001', result: quoted },
+      media_entities2: [
+        {
+          type: 'photo',
+          media_url_https: 'https://pbs.twimg.com/media/PARENTPIC.jpg',
+          original_info: { width: 800, height: 600 },
+        },
+      ],
+      url_entities: [
+        {
+          url: 'https://t.co/article',
+          expanded_url: 'https://example.com/article',
+          display_url: 'example.com/article',
+        },
+      ],
+    }
+  );
+  deliverTweetDetail([
+    parent,
+    capturedTweet(
+      '9100003',
+      'replier',
+      '@parent_one My answer.',
+      capturedReplyTo('9100002', 'parent_one')
+    ),
+  ]);
+  const model = replyModel('9100003');
+  await engine.enrichFocusedPostViaSyndication(model, null, refusedLookup);
+  await engine.enrichReplyContextViaSyndication(model, null, refusedLookup);
+  await engine.followQuoteChainsViaSyndication(model, null, refusedLookup);
+  assert.deepEqual(
+    model.blocks.map((b) => b.kind),
+    ['quote', 'paragraph']
+  );
+  const card = model.blocks[0];
+  assert.equal(card.replyContext, true);
+  assert.equal(card.author.handle, '@parent_one');
+  assert.equal(card.sourceUrl, 'https://x.com/parent_one/status/9100002');
+  assert.equal(card.publishedAt, '2026-10-16T23:37:00.000Z');
+  const text = card.blocks[0].html;
+  assert.match(text, /^Profit &amp; loss, see <a href="https:\/\/example\.com\/article">/);
+  assert.doesNotMatch(text, /t\.co/, 'the media link is not post text');
+  assert.ok(card.blocks.some((b) => b.kind === 'image' && /PARENTPIC/.test(b.url)));
+  const inner = card.blocks.find((b) => b.kind === 'quote');
+  assert.equal(inner.author.handle, '@quoted_one');
+  assert.equal(inner.blocks[0].html, fullNote);
+  assert.equal(inner.truncated, false);
+  assert.match(inner.blocks.find((b) => b.kind === 'video').mp4Url, /640x360\/a\.mp4/);
+  assert.ok(!inner.blocks.some((b) => b.kind === 'quote-chain-note'), 'its own data says no quote');
+  assert.equal(model.syndicationUnchecked, undefined, 'the page data verified the post');
+  const html = engine.assembleHtml(model);
+  assert.match(html, /In reply to/);
+  assert.doesNotMatch(html, /Could not check whether this post replies/);
+});
+
+await checkAsync('page data climbs a whole conversation, oldest first (#121)', async () => {
+  deliverTweetDetail([
+    capturedTweet('9200001', 'first', 'Opening post.'),
+    capturedTweet('9200002', 'second', '@first Middle.', capturedReplyTo('9200001', 'first')),
+    capturedTweet('9200003', 'replier', '@second End.', capturedReplyTo('9200002', 'second')),
+  ]);
+  const model = replyModel('9200003');
+  await engine.enrichReplyContextViaSyndication(model, null, refusedLookup);
+  assert.deepEqual(
+    model.blocks.map((b) => (b.author ? b.author.handle : b.kind)),
+    ['@first', '@second', 'paragraph']
+  );
+});
+
+await checkAsync('page data that shows no reply link adds no reply note (#121)', async () => {
+  deliverTweetDetail([capturedTweet('9300001', 'replier', 'Standalone.')]);
+  const model = replyModel('9300001');
+  await engine.enrichReplyContextViaSyndication(model, null, refusedLookup);
+  assert.deepEqual(
+    model.blocks.map((b) => b.kind),
+    ['paragraph']
+  );
+});
+
+await checkAsync('a parent the page never delivered keeps the honest note (#121)', async () => {
+  // X sends the parent as a stub here: an id, no text. It must not become an empty card.
+  deliverTweetDetail([
+    capturedTweet('9400002', 'replier', '@missing Hi.', capturedReplyTo('9400001', 'missing')),
+  ]);
+  const model = replyModel('9400002');
+  await engine.enrichReplyContextViaSyndication(model, null, refusedLookup);
+  assert.equal(model.blocks[0].kind, 'quote-tombstone');
+  assert.equal(model.blocks[0].fetchFailed, true);
+  assert.match(model.blocks[0].notice, /@missing, but that post could not be fetched/);
+});
+
+await checkAsync('a thinner later copy never erases captured page data (#121)', async () => {
+  const reply = capturedTweet(
+    '9500002',
+    'replier',
+    '@above Hi.',
+    capturedReplyTo('9500001', 'above')
+  );
+  deliverTweetDetail([capturedTweet('9500001', 'above', 'The whole parent text.'), reply]);
+  const thin = capturedTweet('9500001', 'above', 'The whole');
+  delete thin.__isTweetResult;
+  deliverTweetDetail([thin]);
+  const model = replyModel('9500002');
+  await engine.enrichReplyContextViaSyndication(model, null, refusedLookup);
+  assert.equal(model.blocks[0].blocks[0].html, 'The whole parent text.');
+  assert.equal(model.blocks[0].blocks.length, 1);
+});
+
+await checkAsync('a thin copy with no reply link is not proof of no parent (#121)', async () => {
+  const thin = capturedTweet('9600001', 'replier', 'Maybe a reply.');
+  delete thin.__isTweetResult;
+  deliverTweetDetail([thin]);
+  const model = replyModel('9600001');
+  await engine.enrichReplyContextViaSyndication(model, null, refusedLookup);
+  assert.equal(model.blocks[0].reason, 'unchecked');
+});
+
+await checkAsync('a card the page data names but cannot read is called out (#121)', async () => {
+  deliverTweetDetail([
+    capturedTweet('9700001', 'pollster', 'Which one?', { card: { __typename: 'Card', id: 'x' } }),
+    capturedTweet('9700002', 'replier', '@pollster B.', capturedReplyTo('9700001', 'pollster')),
+  ]);
+  const model = replyModel('9700002');
+  await engine.enrichReplyContextViaSyndication(model, null, refusedLookup);
+  assert.match(engine.assembleHtml(model), /poll or link card on post 9700001 could not be read/);
+});
+
+await checkAsync('page data keeps the older legacy tweet shape working (#121)', async () => {
+  const legacyTweet = (id, handle, legacy) => ({
+    __typename: 'Tweet',
+    rest_id: id,
+    core: { user_results: { result: { legacy: { name: handle, screen_name: handle } } } },
+    legacy: { created_at: 'Fri Oct 16 19:37:00 +0000 2026', ...legacy },
+  });
+  deliverTweetDetail([
+    {
+      __typename: 'TweetWithVisibilityResults',
+      tweet: legacyTweet('9800001', 'oldparent', { full_text: 'Old shape parent.' }),
+    },
+    legacyTweet('9800002', 'replier', {
+      full_text: '@oldparent Hi.',
+      in_reply_to_status_id_str: '9800001',
+      in_reply_to_screen_name: 'oldparent',
+    }),
+  ]);
+  const model = replyModel('9800002');
+  await engine.enrichReplyContextViaSyndication(model, null, refusedLookup);
+  assert.equal(model.blocks[0].author.handle, '@oldparent');
+  assert.equal(model.blocks[0].blocks[0].html, 'Old shape parent.');
+});
+
+await checkAsync('a 403 is not retried and never reads as a deleted post (#121)', async () => {
+  const prior = global.GM_xmlhttpRequest;
+  let calls = 0;
+  global.GM_xmlhttpRequest = (options) => {
+    calls += 1;
+    options.onload({ status: 403, responseText: '' });
+  };
+  try {
+    const model = replyModel('9900001');
+    await engine.enrichReplyContextViaSyndication(model);
+    assert.equal(calls, 1);
+    assert.equal(model.blocks[0].reason, 'unchecked');
+  } finally {
+    global.GM_xmlhttpRequest = prior;
+  }
+});
+
 // REVIEW-TESTS-END
 
 if (failures) {
