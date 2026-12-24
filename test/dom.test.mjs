@@ -5537,15 +5537,18 @@ await checkAsync(
     const reveal = setTimeout(() => {
       visibility = 'visible';
       doc.querySelector('main').append(...doc.getElementById('S:1').children);
-    }, 3500);
+    }, 6000);
     try {
       const result = await engine.runReplyProbe(
         { rootStatusId, surface: 'relevant', expectedDisplayedReplies: 1 },
-        { maxMs: 8000, idleMs: 300, tickMs: 40, recoverGaps: false }
+        // The tab stays hidden for longer than the whole time limit.
+        { maxMs: 5000, idleMs: 300, tickMs: 40, recoverGaps: false }
       );
       assert.equal(result.uniquePostsCaptured, 1);
       assert.equal(result.stopReason, 'pagination-idle');
-      assert.ok(result.hiddenMs > 0);
+      assert.ok(result.hiddenWaitMs > 3000, 'the wait is measured on the clock');
+      assert.ok(result.hiddenMs >= result.hiddenWaitMs);
+      assert.match(doc.body.textContent, /waited \d+s for this tab/);
     } finally {
       clearTimeout(reveal);
       global.window = priorWindow;
@@ -5667,6 +5670,7 @@ await checkAsync(
         {
           maxMs: 4000,
           topResetMs: 2000,
+          hiddenWaitMaxMs: 1500,
           idleMs: 0,
           tickMs: 50,
           emptyGraceMs: 0,
@@ -5674,9 +5678,9 @@ await checkAsync(
         }
       );
       assert.ok(result.hiddenMs > 0, 'time spent hidden must be recorded');
-      assert.notEqual(
+      assert.equal(
         result.stopReason,
-        'no-results',
+        'hidden-tab',
         'a hidden tab that rendered nothing must never be reported as an empty conversation'
       );
 

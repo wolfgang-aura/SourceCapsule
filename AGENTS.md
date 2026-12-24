@@ -213,7 +213,8 @@ timestamp, parent id, and media **links** — not just an inventory of reply ids
   (`replyRecoverySummary`). It does not open hidden post frames: one per reply is too slow.
 - **Count visible replies only inside the primary column** (#130). X streams replies into a
   hidden block outside it and reveals them on an animation frame, which a background tab never
-  runs. Counting them there ends the pass with nothing captured.
+  runs. Counting them there ends the pass with nothing captured. Waiting for a hidden tab is
+  timed on the clock and kept out of the pass's time limit (`hiddenWaitMaxMs`, 10 minutes).
 - Coverage is **best effort** and the Markdown receipt says so, listing known-but-
   uncaptured reply ids. X's public reply counter is a reference, never a denominator.
 
