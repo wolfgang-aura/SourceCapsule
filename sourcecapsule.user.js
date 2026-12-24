@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SourceCapsule - Save X/Twitter Threads & Articles as Markdown for LLMs + Offline HTML
 // @namespace    https://github.com/wolfgang-aura/SourceCapsule
-// @version      1.7.2
+// @version      1.7.3
 // @description  One click saves an X (Twitter) thread, Article, or post as clean Markdown for LLM context (Claude, ChatGPT) plus a self-contained offline HTML archive - images, video, and quoted posts embedded, with honest completeness reporting. Local-first, with optional expiring AI readable links.
 // @author       wolfgang-aura
 // @license      MIT
@@ -277,7 +277,7 @@
   };
 
   const APP = 'SourceCapsule';
-  const VERSION = '1.7.2';
+  const VERSION = '1.7.3';
 
   // ===========================================================================
   // Small utilities
@@ -12165,8 +12165,21 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     let maxVisibleTweets = 0;
     let maxVisibleReplies = 0;
     let challenge = '';
+    // How long to wait for a hidden tab. Separate from maxMs: waiting is not capturing.
+    const hiddenWaitMaxMs = Number(options.hiddenWaitMaxMs) || 600000;
     let hiddenMs = 0;
+    let hiddenWaitMs = 0;
     let hiddenWarned = false;
+    // Measured on the clock: a background tab's timers fire far later than asked.
+    let clockAt = startedAt;
+    let clockState = '';
+    const tickClock = (nextState) => {
+      const now = Date.now();
+      if (clockState) hiddenMs += now - clockAt;
+      if (clockState === 'waiting') hiddenWaitMs += now - clockAt;
+      clockAt = now;
+      clockState = nextState;
+    };
 
     if (!scroller) {
       stopReason = 'no-scroller';
@@ -12195,7 +12208,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
           sticky: true,
         });
       } else {
-        while (Date.now() - startedAt < maxMs) {
+        while (Date.now() - startedAt - hiddenWaitMs < maxMs) {
           const added = captureVisibleReplyProbeTweets(records, pending.rootStatusId, { surface });
           if (added) lastNewAt = Date.now();
           // Count only where the pass reads. X streams replies into a hidden block outside
@@ -12223,8 +12236,13 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
           // "hidden" is tested explicitly rather than `document.hidden`, which is also
           // true while prerendering.
           const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-          if (hidden) hiddenMs += Math.max(500, tickMs);
-          if (hidden && maxVisibleReplies === 0) {
+          const waiting = hidden && maxVisibleReplies === 0;
+          tickClock(waiting ? 'waiting' : hidden ? 'hidden' : '');
+          if (waiting) {
+            if (hiddenWaitMs >= hiddenWaitMaxMs) {
+              stopReason = 'hidden-tab';
+              break;
+            }
             if (!hiddenWarned) {
               hiddenWarned = true;
               showToast(
@@ -12233,8 +12251,10 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
                 { error: true, sticky: true }
               );
             }
-            lastNewAt = Date.now();
             await sleep(Math.max(500, tickMs));
+            // Settle the clock before the time limit is checked again.
+            tickClock('waiting');
+            lastNewAt = Date.now();
             continue;
           }
           const pageText = String((document.body && document.body.innerText) || '');
@@ -12267,7 +12287,13 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
             // "no-results" after 12s. An idle page that has never shown a REPLY has
             // not finished loading - keep waiting for the grace window before
             // concluding the conversation is empty.
-            if (replyProbeStillWarmingUp(maxVisibleReplies, Date.now() - startedAt, emptyGraceMs)) {
+            if (
+              replyProbeStillWarmingUp(
+                maxVisibleReplies,
+                Date.now() - startedAt - hiddenWaitMs,
+                emptyGraceMs
+              )
+            ) {
               await sleep(Math.max(500, tickMs));
               continue;
             }
@@ -12282,6 +12308,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
           scrolls += 1;
           await sleep(nearBottom ? Math.max(900, tickMs) : tickMs);
         }
+        tickClock('');
         captureVisibleReplyProbeTweets(records, pending.rootStatusId, { surface });
       }
     }
@@ -12310,6 +12337,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       maxVisibleTweets,
       maxVisibleReplies,
       hiddenMs,
+      hiddenWaitMs,
       sourceUrl: location.href,
       returnUrl: pending.returnUrl || '',
       records: Array.from(records.values()),
@@ -12445,9 +12473,11 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     const hiddenSummary =
       hiddenMs > 0 && !records.size
         ? ` WARNING: this tab was hidden for ${Math.round(hiddenMs / 1000)}s and the DOM pass captured nothing; that is a window-focus artifact, not a coverage ceiling. Re-run with the tab in front.`
-        : hiddenMs > 0
-          ? ` Note: this tab was hidden for ${Math.round(hiddenMs / 1000)}s of the run, but replies still rendered.`
-          : '';
+        : hiddenWaitMs > 0
+          ? ` Note: the capture waited ${Math.round(hiddenWaitMs / 1000)}s for this tab to come to the front.`
+          : hiddenMs > 0
+            ? ` Note: this tab was hidden for ${Math.round(hiddenMs / 1000)}s of the run, but replies still rendered.`
+            : '';
     // Name the whole pass, not just its last leg: after a three-surface run the final
     // toast is the only report the reader sees, and "on relevant" alone would read as
     // if the other two never happened.

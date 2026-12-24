@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-12-24
+
+### Fixed
+
+- Time spent waiting for a hidden tab no longer uses up a reply capture's time limit (#130). Before,
+  a pass could end with a few replies and no scrolling. It now waits up to 10 minutes for the tab,
+  then does a full pass. If the tab stays hidden, the pass stops with the reason `hidden-tab`.
+
 ## [1.7.2] - 2026-12-24
 
 ### Fixed
