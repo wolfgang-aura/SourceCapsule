@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SourceCapsule - Save X/Twitter Threads & Articles as Markdown for LLMs + Offline HTML
 // @namespace    https://github.com/wolfgang-aura/SourceCapsule
-// @version      1.7.0
+// @version      1.7.1
 // @description  One click saves an X (Twitter) thread, Article, or post as clean Markdown for LLM context (Claude, ChatGPT) plus a self-contained offline HTML archive - images, video, and quoted posts embedded, with honest completeness reporting. Local-first, with optional expiring AI readable links.
 // @author       wolfgang-aura
 // @license      MIT
@@ -277,7 +277,7 @@
   };
 
   const APP = 'SourceCapsule';
-  const VERSION = '1.7.0';
+  const VERSION = '1.7.1';
 
   // ===========================================================================
   // Small utilities
@@ -2669,7 +2669,20 @@
       .filter(Boolean);
     if (!choices.length) return null;
 
-    const fullText = observedPollText(pollEl);
+    // X can label only the list of choices as the poll, with the totals right after it (#121).
+    const showsTotals = (text) => /\d\s+votes?\b|final results?|poll\s+closed/i.test(text);
+    let metaEl = pollEl;
+    while (metaEl !== tweetEl && !showsTotals(observedPollText(metaEl))) {
+      const parent = metaEl.parentElement;
+      const outside =
+        !parent ||
+        parent === tweetEl ||
+        pickAllMatchesIncludingRoot(parent, CONFIG.selectors.tweetText).length ||
+        excludes.some((quoteEl) => parent.contains(quoteEl));
+      if (outside) break;
+      metaEl = parent;
+    }
+    const fullText = observedPollText(showsTotals(observedPollText(metaEl)) ? metaEl : pollEl);
     const questionEl = pick(pollEl, CONFIG.selectors.pollQuestion, { quiet: true });
     const question = observedPollText(questionEl);
     const totalMatch = fullText.match(
@@ -8225,6 +8238,11 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     );
   }
 
+  /** Nothing left to read: no poll or link card, or its contents are held. */
+  function capturedCardRead(record) {
+    return !record.hasCard || !!record.card;
+  }
+
   /** Whether the page data settles what this post quotes: the quoted post itself, or none. */
   function capturedQuoteSettled(record) {
     return record.quotedId ? capturedTweets.has(record.quotedId) : record.full;
@@ -8249,7 +8267,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     const complete = (record) =>
       usable(record) && wanted(record) && !record.previewOnly && capturedPostSettled(record);
     let record = capturedTweets.get(key);
-    if (complete(record) && (!record.hasCard || record.card)) return capturedTweetPayload(record);
+    if (complete(record) && capturedCardRead(record)) return capturedTweetPayload(record);
     try {
       return await fetchTweet(id);
     } catch (error) {
@@ -8316,14 +8334,17 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
   /** A poll or link card the page data only names, read from the post as X rendered it. */
   function readRenderedCard(doc, id) {
     const record = capturedTweets.get(id);
-    if (!record || !capturedCardUnread(record)) return;
+    if (!record || capturedCardRead(record)) return;
     const article = pickAll(doc, CONFIG.selectors.tweet).find((el) => tweetStatusId(el) === id);
     if (!article) return;
     const quoteEls = findQuotedTweetEls(article);
     const url = `https://x.com/${record.handle}/status/${id}`;
     const card =
       extractPollBlock(article, quoteEls, url) || extractLinkCard(article, quoteEls, url);
-    if (card) record.card = card;
+    // A link the text already holds needs only the card's title, so wait until X draws it.
+    if (card && (card.kind === 'poll' || card.title || capturedCardUnread(record))) {
+      record.card = card;
+    }
   }
 
   /** Load X's page for one post in a hidden frame. Resolves to the number of posts delivered. */
@@ -9363,6 +9384,34 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     };
   }
 
+  /**
+   * Add the poll or link card read from the rendered post. A link the payload already lists
+   * only has a shortened address for a title, so the card names that block instead of
+   * repeating the link (#121).
+   */
+  function addCapturedCard(blocks, data) {
+    const card = data.capturedCard;
+    if (!card) return;
+    if (card.kind === 'poll') {
+      if (!blocks.some((b) => b.kind === 'poll')) blocks.push(card);
+      return;
+    }
+    const urls = (data.entities && data.entities.urls) || [];
+    const entity = urls.find((u) => u && u.url === card.url);
+    const expanded = safeUrl(entity && entity.expanded_url);
+    const links = blocks.filter((b) => b.kind === 'link-card');
+    const held = links.find(
+      (b) => [b.url, b.shortUrl].includes(card.url) || (expanded && b.url === expanded)
+    );
+    if (held) {
+      if (card.title && !/\s/.test(held.title || '')) held.title = card.title;
+      if (!held.imageUrl && card.imageUrl) held.imageUrl = card.imageUrl;
+    } else if (!links.length) {
+      const url = expanded || card.url;
+      blocks.push({ ...card, url, domain: card.domain || (expanded ? urlHostname(url) : '') });
+    }
+  }
+
   function syndicationToQuoteBlock(t) {
     const user = t.user || {};
     const sourceUrl = user.screen_name
@@ -9375,7 +9424,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     syndicationLinkBlocks(t, sourceUrl).forEach((b) => blocks.push(b));
     const poll = syndicationPollBlock(t, sourceUrl);
     if (poll) blocks.push(poll);
-    else if (t.capturedCard) blocks.push(t.capturedCard);
+    else addCapturedCard(blocks, t);
     if (t.quoted_tweet) {
       blocks.push(
         isSyndicationTombstone(t.quoted_tweet)
@@ -9687,7 +9736,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
         try {
           let data;
           try {
-            data = await lookupTweet(id, fetchTweet, capturedPostSettled);
+            data = await lookupTweet(id, fetchTweet, capturedPostSettled, capturedCardRead);
           } catch (error) {
             // Partial page data still holds media the card never mounted. Use it, and say
             // the post was not cross-checked.
@@ -9879,8 +9928,8 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     });
     const recovered =
       additions.filter((block) => ['image', 'video'].includes(block.kind)).length + merged;
-    if (data.capturedCard && !segment.some((b) => b.kind === 'link-card' || b.kind === 'poll')) {
-      additions.push(data.capturedCard);
+    if (!segment.some((b) => b.kind === 'link-card' || b.kind === 'poll')) {
+      addCapturedCard(additions, data);
     }
 
     // External links: X strips a card's URL from the visible text, so a
@@ -9904,6 +9953,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
         return;
       }
       if (segmentHrefs.has(expanded) || (u.url && segmentHrefs.has(u.url))) return;
+      if (additions.some((b) => b.kind === 'link-card' && b.url === expanded)) return;
       additions.push({
         kind: 'link-card',
         url: expanded,
@@ -10202,7 +10252,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
             hop.id,
             fetchTweet,
             () => true,
-            (record) => !!record.replyId || record.replyKnown
+            (record) => (!!record.replyId || record.replyKnown) && capturedCardRead(record)
           );
         } catch (e) {
           warn('reply-context fetch failed for', hop.id, '-', e.message);
@@ -10386,7 +10436,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
       const { quote, depth, path } = leaves.shift();
       const id = statusIdFromUrl(quote.sourceUrl);
       try {
-        const data = await lookupTweet(id, fetchTweet, capturedQuoteSettled);
+        const data = await lookupTweet(id, fetchTweet, capturedQuoteSettled, capturedCardRead);
         applyLeafPayloadToQuote(quote, data, lookupNote(id));
         const qt = data && data.quoted_tweet;
         const nextId = qt ? String(qt.id_str || data.quoted_status_id_str || '') : '';
@@ -10469,12 +10519,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
     }
     if (!data.note_tweet) quote.textComplete = true;
     if (data.cardUnread) quote.cardUnread = true;
-    if (
-      data.capturedCard &&
-      !quote.blocks.some((b) => b.kind === 'link-card' || b.kind === 'poll')
-    ) {
-      quote.blocks.push(data.capturedCard);
-    }
+    addCapturedCard(quote.blocks, data);
   }
 
   /** Reader-facing text for a quote chain the export stopped following. */
@@ -14289,6 +14334,7 @@ article:hover > .${CONFIG.postControlClass}:not(.xa-ctl-inline) .xa-ctl-trigger,
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       loadPostInFrame,
+      readRenderedCard,
       absorbPostFramePayload,
       resetPostFrames,
       setMissingPostLoader: (loader) => {

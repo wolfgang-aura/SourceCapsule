@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-24
+
+### Fixed
+
+- Polls on X's current pages keep their vote total and status (#121). X puts "141 votes" and
+  "Final results" outside the list of choices, and the export only read the list.
+- Link cards on parent and quoted posts show the page's title (#121). When the link was also in
+  the post's text, the card showed only a shortened address. The export now opens such a post in
+  the hidden frame to read the title. If that fails, the address stays and nothing is reported
+  missing.
+
 ## [1.7.0] - 2026-12-24
 
 ### Added
