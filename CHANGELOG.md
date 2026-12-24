@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-24
+
+### Fixed
+
+- Reply capture fills in missing replies from posts X already sent to the page (#129). X refuses
+  the lookup it used before, so it now stops asking after three refusals in a row. The final
+  message says how many replies have no text because X refused.
+- Reply capture in a background tab waits for the tab to come to the front (#130). Before, it
+  could count replies X had not drawn yet and stop with nothing captured.
+
 ## [1.7.1] - 2026-12-24
 
 ### Fixed

@@ -206,8 +206,14 @@ timestamp, parent id, and media **links** — not just an inventory of reply ids
 - **Media is links only, on purpose.** Downloading media for thousands of replies is out
   of scope; the archive records image/video/poster URLs and lets the reader follow them.
 - **Gap recovery** (`enrichReplyArchiveViaSyndication`) runs *after* the first archive
-  write, capped at 2,000 ids / concurrency 3. A 404 is authoritative and becomes an honest
-  tombstone; other failures are returned in `errors`, never swallowed.
+  write, capped at 2,000 ids / concurrency 3. It uses `capturedTweets` first, with no request,
+  then the lookup, and stops asking after 3 HTTP 403s in a row (#129). A 404 is authoritative
+  and becomes an honest tombstone; a 403 is counted in `refused` and never means the reply is
+  gone. Other failures are returned in `errors`. The final toast names all of these
+  (`replyRecoverySummary`). It does not open hidden post frames: one per reply is too slow.
+- **Count visible replies only inside the primary column** (#130). X streams replies into a
+  hidden block outside it and reveals them on an animation frame, which a background tab never
+  runs. Counting them there ends the pass with nothing captured.
 - Coverage is **best effort** and the Markdown receipt says so, listing known-but-
   uncaptured reply ids. X's public reply counter is a reference, never a denominator.
 

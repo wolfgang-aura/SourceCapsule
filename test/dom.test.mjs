@@ -5140,6 +5140,59 @@ await checkAsync(
   }
 );
 
+// Regression (#129): X answers the by-id lookup with 403 since December 2026.
+await checkAsync(
+  'reply recovery uses posts X already sent and stops asking once refused',
+  async () => {
+    const id = (n) => `21000000000000005${String(n).padStart(2, '0')}`;
+    const tweet = (n, extra) => ({
+      __typename: 'Tweet',
+      __isTweetResult: 'Tweet',
+      rest_id: id(n),
+      core: { user_results: { result: { core: { screen_name: 'replier', name: 'Replier' } } } },
+      details: { full_text: 'Preview of the reply', created_at_ms: 1798000000000 },
+      reply_to_results: { rest_id: id(99) },
+      ...extra,
+    });
+    const long = 'The whole long reply, not the preview.';
+    engine.handleNetworkCapturePayload({
+      source: 'SourceCapsule:network-capture',
+      type: 'response',
+      transport: 'fetch:test',
+      url: 'https://api.x.com/graphql/x/TweetDetail',
+      body: JSON.stringify({
+        data: [
+          tweet(20),
+          tweet(21, { note_tweet: { note_tweet_results: { result: { text: long } } } }),
+        ],
+      }),
+    });
+    const records = Array.from({ length: 22 }, (_, n) => ({ id: id(n), text: '' }));
+    const calls = [];
+    const outcome = await engine.enrichReplyArchiveViaSyndication(
+      records,
+      async (asked) => {
+        calls.push(asked);
+        throw Object.assign(new Error('syndication: HTTP 403'), { status: 403 });
+      },
+      { concurrency: 1 }
+    );
+    const byId = new Map(outcome.records.map((record) => [record.id, record]));
+    assert.equal(byId.get(id(20)).text, 'Preview of the reply');
+    assert.equal(byId.get(id(20)).parentId, id(99));
+    assert.equal(byId.get(id(20)).provenance, 'network-confirmed');
+    assert.equal(byId.get(id(21)).text, long);
+    assert.equal(byId.get(id(21)).truncated, false);
+    assert.equal(calls.length, 3, 'three refusals in a row end the asking');
+    assert.equal(outcome.recovered, 2);
+    assert.equal(outcome.unavailable, 0, 'a refusal never means the reply is gone');
+    assert.equal(outcome.refused, 20);
+    assert.equal(outcome.errors.length, 1, 'one line for the refusal, not one per reply');
+    assert.match(engine.replyRecoverySummary(outcome), /20 replies have no text/);
+    assert.match(engine.replyRecoverySummary(outcome), /Recovered 2 /);
+  }
+);
+
 // Regression: found on live X, invisible to every fixture test above.
 //
 // The `sourcecapsule` IndexedDB is SHARED — the library root folder handle already
@@ -5450,6 +5503,60 @@ await checkAsync('the root post alone does not count as replies having rendered'
     global.history = priorHistory;
   }
 });
+
+// Measured live on 2026-12-24: X streams the replies into a hidden block outside the main
+// column and reveals them on an animation frame, which a background tab never runs. The
+// probe counted them as rendered, skipped its wait, and ended with nothing captured.
+await checkAsync(
+  'replies X has not revealed in a background tab keep the probe waiting (#130)',
+  async () => {
+    const rootStatusId = '2000000000000000000';
+    const post = (handle, id, text) => `<article>
+      <div data-testid="User-Name"><a href="/${handle}"><span>${handle}</span></a><a href="/${handle}"><span>@${handle}</span></a></div>
+      <div lang="en">${text}</div>
+      <a href="/${handle}/status/${id}">Aug 9</a>
+    </article>`;
+    const dom = new JSDOM(
+      `<!doctype html><html><body><main>${post('author', rootStatusId, 'Root')}</main>
+      <div hidden id="S:1">${post('streamed', '2000000000000000611', 'Streamed reply')}</div>
+    </body></html>`,
+      { url: `https://x.com/author/status/${rootStatusId}` }
+    );
+    const priorWindow = global.window;
+    const priorHistory = global.history;
+    const doc = dom.window.document;
+    let visibility = 'hidden';
+    Object.defineProperty(doc, 'visibilityState', { get: () => visibility });
+    global.window = dom.window;
+    global.document = doc;
+    global.Node = dom.window.Node;
+    global.location = dom.window.location;
+    global.localStorage = dom.window.localStorage;
+    global.history = dom.window.history;
+    doc.documentElement.scrollTo = () => {};
+    const reveal = setTimeout(() => {
+      visibility = 'visible';
+      doc.querySelector('main').append(...doc.getElementById('S:1').children);
+    }, 3500);
+    try {
+      const result = await engine.runReplyProbe(
+        { rootStatusId, surface: 'relevant', expectedDisplayedReplies: 1 },
+        { maxMs: 8000, idleMs: 300, tickMs: 40, recoverGaps: false }
+      );
+      assert.equal(result.uniquePostsCaptured, 1);
+      assert.equal(result.stopReason, 'pagination-idle');
+      assert.ok(result.hiddenMs > 0);
+    } finally {
+      clearTimeout(reveal);
+      global.window = priorWindow;
+      global.document = priorWindow.document;
+      global.Node = priorWindow.Node;
+      global.location = priorWindow.location;
+      global.localStorage = priorWindow.localStorage;
+      global.history = priorHistory;
+    }
+  }
+);
 
 // Both found by reading the Markdown/CSV actually downloaded from the live archive
 // on 2026-08-17 (72 real replies to 2086304269943419276).
