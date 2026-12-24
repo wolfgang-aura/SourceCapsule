@@ -2815,6 +2815,23 @@ check('post-vote poll results are recovered without radio-group or cardPoll mark
   host.remove();
 });
 
+check('poll totals outside the labelled list of choices are kept (#121)', () => {
+  const host = document.createElement('article');
+  host.setAttribute('data-testid', 'tweet');
+  host.innerHTML = `
+    <div data-testid="tweetText" lang="en">Vote below, last time had 999 votes</div>
+    <div><div role="list" aria-label="Poll results">
+      <div role="listitem"><span>Tea</span><span>60%</span></div>
+      <div role="listitem"><span>Coffee</span><span>40%</span></div>
+    </div><div><span>141 votes</span><span>Final results</span></div></div>`;
+  document.body.appendChild(host);
+  const poll = engine.extractPollBlock(host, [], 'https://x.com/poller/status/904');
+  assert.equal(poll.choices.length, 2);
+  assert.equal(poll.totalVotes, '141');
+  assert.equal(poll.status, 'Final results');
+  host.remove();
+});
+
 check('threads can carry multiple poll blocks through HTML, Markdown, and manifest', () => {
   const pollModel = {
     type: 'post',
@@ -7320,6 +7337,77 @@ await checkAsync('the hidden frame is read for a card and always removed (#121)'
   const card = quote.blocks.find((b) => b.kind === 'link-card');
   assert.match(card.url, /t\.co\/cardlink/);
   assert.ok(!quote.blocks.some((b) => b.reason === 'card'));
+});
+
+await checkAsync('a card whose link is in the text still gets its title (#121)', async () => {
+  const id = '97600071';
+  const carded = capturedTweet(id, 'carded', 'New: https://t.co/cardlink', {
+    card: { rest_id: 'c' },
+    url_entities: [
+      {
+        url: 'https://t.co/cardlink',
+        expanded_url: 'https://example.com/changelog/long-path',
+        display_url: 'example.com/changelog/lon…',
+      },
+    ],
+  });
+  const linkCards = (model) =>
+    model.blocks.find((b) => b.kind === 'quote').blocks.filter((b) => b.kind === 'link-card');
+  deliverTweetDetail([carded]);
+  const without = quoteWithoutVideo(id, 'carded');
+  const opened = await withFramePosts({ [id]: carded }, () => exportPasses(without));
+  assert.ok(opened.includes(id), 'the title is worth one frame');
+  assert.equal(linkCards(without).length, 1, 'the link stands in when the frame has no card');
+  assert.ok(!/"reason":"card"/.test(JSON.stringify(without.blocks)));
+
+  const page = new JSDOM(`<article data-testid="tweet">
+    <a href="https://x.com/carded/status/${id}"><time datetime="2026-12-01T00:00:00Z"></time></a>
+    <a href="https://t.co/cardlink"><img src="https://pbs.twimg.com/card_img/1/a.jpg">
+      <span>The real title</span></a></article>`);
+  engine.readRenderedCard(page.window.document, id);
+  const model = quoteWithoutVideo(id, 'carded');
+  const again = await withFramePosts({}, () => exportPasses(model));
+  assert.ok(!again.includes(id), 'already read');
+  assert.deepEqual(
+    linkCards(model).map((b) => [b.url, b.title]),
+    [['https://example.com/changelog/long-path', 'The real title']]
+  );
+});
+
+await checkAsync('a poll X is still drawing is read again for its totals (#121)', async () => {
+  const id = '97700071';
+  const row = (label, result) =>
+    `<div><span><span>${label}</span><span><span>${result}</span></span></span></div>`;
+  const rows = row('Tea', '60%') + row('Coffee', '40%');
+  // X's first paint has the choices with no votes line. "vote" in the post's text must not
+  // make that pass for the whole poll.
+  const drawn = (poll) =>
+    new JSDOM(`<article data-testid="tweet">
+      <a href="https://x.com/pollster/status/${id}"><time datetime="2026-12-01T00:00:00Z"></time></a>
+      <div><div data-testid="tweetText" lang="en">Like and vote below</div>${poll}</div>
+      </article>`).window.document;
+  const polls = (model) =>
+    model.blocks.find((b) => b.kind === 'quote').blocks.filter((b) => b.kind === 'poll');
+  deliverTweetDetail([
+    capturedTweet(id, 'pollster', 'Like and vote below', { card: { rest_id: 'c' } }),
+  ]);
+  engine.readRenderedCard(drawn(`<div>${rows}</div>`), id);
+  const early = quoteWithoutVideo(id, 'pollster');
+  const opened = await withFramePosts({}, () => exportPasses(early));
+  assert.ok(opened.includes(id), 'a poll without totals is not finished');
+  assert.equal(polls(early)[0].choices.length, 2, 'the choices still stand in');
+
+  engine.readRenderedCard(
+    drawn(`<div><div role="list">${rows}</div>
+      <div><div><span>141 votes</span><span>Final results</span></div></div></div>`),
+    id
+  );
+  const model = quoteWithoutVideo(id, 'pollster');
+  const again = await withFramePosts({}, () => exportPasses(model));
+  assert.ok(!again.includes(id), 'already read');
+  assert.equal(polls(model).length, 1);
+  assert.equal(polls(model)[0].totalVotes, '141');
+  assert.equal(polls(model)[0].status, 'Final results');
 });
 
 // REVIEW-TESTS-END
