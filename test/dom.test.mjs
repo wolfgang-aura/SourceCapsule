@@ -379,6 +379,80 @@ const mdSection = (md, heading) => {
   return md.slice(start, end < 0 ? undefined : end);
 };
 
+// #120: ChatGPT read a share page as text and answered "Captured" (the summary row
+// "Main text / Captured") when asked for the post. These read the page the same way.
+const pageText = (html) => {
+  const { document: page } = new JSDOM(html).window;
+  page.querySelectorAll('script, style').forEach((el) => el.remove());
+  return page.body.textContent.replace(/\s+/g, ' ').trim();
+};
+const pageDescription = (html) =>
+  new JSDOM(html).window.document.querySelector('meta[name="description"]')?.content;
+const uncheckedNote = { kind: 'reply-context-note', reason: 'unchecked', error: 'HTTP 403' };
+
+check('a page read as plain text labels the post and puts it before the capture report', () => {
+  const html = engine.assembleHtml(
+    reportModel([uncheckedNote, { kind: 'paragraph', html: 'How did you <b>make</b> it work?' }])
+  );
+  const text = pageText(html);
+  assert.match(text, /Post content by @r: How did you make it work\?/);
+  assert.doesNotMatch(html, />Captured</, 'no bare value that reads as the post text');
+  const post = text.indexOf('How did you make it work?');
+  assert.ok(post < text.indexOf('Could not check whether'), 'the note follows the post');
+  assert.ok(post < text.indexOf('Capture summary'), 'the summary follows the post');
+  assert.equal(pageDescription(html), 'How did you make it work?');
+});
+
+check('the content label sits between reply context and the exported post', () => {
+  const html = engine.assembleHtml(
+    reportModel([
+      uncheckedNote,
+      {
+        kind: 'quote',
+        replyContext: true,
+        replyDepth: 1,
+        author: { name: 'P', handle: '@p' },
+        sourceUrl: 'https://x.com/p/status/2111000000000000004',
+        blocks: [{ kind: 'paragraph', html: 'The parent post' }],
+      },
+      { kind: 'paragraph', html: 'The reply itself' },
+    ])
+  );
+  const text = pageText(html);
+  assert.match(text, /The parent post.*Post content by @r: The reply itself/);
+  assert.equal(pageDescription(html), 'The reply itself', 'the parent is not the content');
+});
+
+check('threads and Articles get their own content label', () => {
+  const marker = (index) => ({ kind: 'thread-marker', index, total: 2 });
+  const thread = engine.assembleHtml(
+    reportModel(
+      [
+        marker(1),
+        { kind: 'paragraph', html: 'First' },
+        marker(2),
+        { kind: 'paragraph', html: 'Second' },
+      ],
+      { thread: { total: 2 } }
+    )
+  );
+  assert.match(pageText(thread), /Thread content by @r: Post 1 of 2.*First.*Post 2 of 2.*Second/);
+  const article = engine.assembleHtml(
+    reportModel([{ kind: 'paragraph', html: 'x'.repeat(400) }], { type: 'article' })
+  );
+  assert.match(pageText(article), /Article content by @r: x/);
+  assert.equal(pageDescription(article), `${'x'.repeat(297)}...`);
+});
+
+check('the Markdown keeps capture notes out of the post section', () => {
+  const md = engine.renderLlmMarkdown(
+    reportModel([uncheckedNote, { kind: 'paragraph', html: 'The real text' }])
+  );
+  assert.match(md, /## Main Post\n\nThe real text\n/);
+  assert.match(mdSection(md, 'Capture Summary'), /Could not check whether/);
+  assert.match(md, /- Main text: included below, under "## Main Post"/);
+});
+
 check('a truncated main post is listed where the Status line sends the reader', () => {
   const model = reportModel([
     { kind: 'paragraph', html: 'Long preview' },

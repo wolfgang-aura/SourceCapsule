@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="SourceCapsule v1.6.19">
+<meta name="generator" content="SourceCapsule v1.6.20">
+<meta name="description" content="Intro &lt;script&gt;alert(1)&lt;/script&gt; Plain text with a link &amp; an ampersand. First item Second item with link Timeline reference: &#21407;&#25512; 2026-06-24 timeline after cards: &#21407;&#25512; 2026-06-25 source-only timeline: &#21407;&#25512;">
 <title>How we built a self-contained exporter - a &quot;test&quot; &amp; demo</title>
 <style>
 
@@ -22,7 +23,9 @@ body{font:17px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,
 .xa-handle{color:var(--muted);margin-left:6px}
 .xa-meta{font-size:14px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap}
 .xa-meta a{color:var(--accent);text-decoration:none}
-.xa-capture{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:10px 14px;margin:0 0 28px;font-size:14px;color:var(--muted)}
+.xa-capture{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:10px 14px;margin:28px 0 0;font-size:14px;color:var(--muted)}
+.xa-capture-notes{margin:28px 0 0;font-size:13px;color:var(--muted)}
+.xa-content-label{font-size:13px;font-weight:700;color:var(--muted)}
 .xa-capture summary{cursor:pointer;font-weight:700;color:var(--fg)}
 .xa-capture dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;margin:12px 0 2px}
 .xa-capture dl div,.xa-footer dl div{min-width:0}
@@ -32,6 +35,7 @@ body{font:17px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,
 .xa-body h1,.xa-body h2,.xa-body h3,.xa-body h4{line-height:1.3;margin:1.6em 0 .5em;font-weight:800}
 .xa-body h2{font-size:24px}.xa-body h3{font-size:20px}.xa-body h4{font-size:18px}
 .xa-body p{margin:0 0 1.1em;white-space:pre-wrap}
+.xa-body p.xa-content-label{margin:0 0 .5em}
 .xa-body a{color:var(--accent);text-decoration:none}
 .xa-body a:hover{text-decoration:underline}
 .xa-body ul,.xa-body ol{margin:0 0 1.1em 1.2em;padding:0}
@@ -145,8 +149,8 @@ figure video{display:block;width:100%;height:auto;border-radius:14px;border:1px 
 
   </header>
   <aside class="xa-completeness" role="note" aria-label="Incomplete capture"><strong>Incomplete capture</strong><p>Not captured: 2 quoted posts, 1 image, 2 videos (no file or poster), 1 video poster. Possibly truncated: 1 embedded post (only preview text was available).</p><p>Anyone summarizing or quoting this page, person or AI, should say it is incomplete and name what is missing.</p></aside>
-  <details class="xa-capture"><summary>Capture summary</summary><dl><div><dt>Main text</dt><dd>Captured</dd></div><div><dt>Embedded posts</dt><dd>4</dd></div><div><dt>Polls</dt><dd>1</dd></div><div><dt>Images</dt><dd>3</dd></div><div><dt>Videos found</dt><dd>5</dd></div><div><dt>Videos preserved offline</dt><dd>2</dd></div><div><dt>Video posters captured</dt><dd>2</dd></div><div><dt>Incomplete media</dt><dd>3</dd></div><div><dt>Hashed media</dt><dd>4/8</dd></div><div><dt>Duplicate groups</dt><dd>1</dd></div><div><dt>Missing media</dt><dd>4</dd></div><div><dt>Source links</dt><dd>14</dd></div></dl></details>
   <article class="xa-body">
+<p class="xa-content-label">Article content by @ada:</p>
 <h2>Intro &lt;script&gt;alert(1)&lt;/script&gt;</h2>
 <p>Plain text with a <a href="https://example.com" target="_blank" rel="noopener noreferrer">link</a> &amp; an ampersand.</p>
 <ul><li>First item</li><li>Second item with <a href="https://example.org/path" target="_blank" rel="noopener noreferrer">link</a></li></ul>
@@ -164,6 +168,7 @@ figure video{display:block;width:100%;height:auto;border-radius:14px;border:1px 
 <article class="xa-missing xa-quote-missing" data-xa-missing-type="quoted-post" data-xa-source-post-id="8" data-xa-source-url="https://x.com/deleted/status/8"><strong>Quoted post unavailable</strong><span>This quoted post was private, deleted, or failed to load at export time.</span><a href="https://x.com/deleted/status/8" target="_blank" rel="noopener noreferrer">Open source on X</a></article>
 <ol><li>2026-06-24 timeline after cards: <a href="https://x.com/charles/status/42" target="_blank" rel="noopener noreferrer">&#21407;&#25512;</a></li><li>2026-06-25 source-only timeline: <a href="https://x.com/ada/status/1234567890" target="_blank" rel="noopener noreferrer">&#21407;&#25512;</a></li></ol>
   </article>
+  <details class="xa-capture"><summary>Capture summary (added by SourceCapsule, not part of the post)</summary><dl><div><dt>Main text</dt><dd>Included above</dd></div><div><dt>Embedded posts</dt><dd>4</dd></div><div><dt>Polls</dt><dd>1</dd></div><div><dt>Images</dt><dd>3</dd></div><div><dt>Videos found</dt><dd>5</dd></div><div><dt>Videos preserved offline</dt><dd>2</dd></div><div><dt>Video posters captured</dt><dd>2</dd></div><div><dt>Incomplete media</dt><dd>3</dd></div><div><dt>Hashed media</dt><dd>4/8</dd></div><div><dt>Duplicate groups</dt><dd>1</dd></div><div><dt>Missing media</dt><dd>4</dd></div><div><dt>Source links</dt><dd>14</dd></div></dl></details>
   <footer class="xa-footer">
     <h2>Archive provenance</h2>
     <dl>
@@ -171,7 +176,7 @@ figure video{display:block;width:100%;height:auto;border-radius:14px;border:1px 
       <div><dt>Original URL</dt><dd><a href="https://x.com/ada/article/12345" target="_blank" rel="noopener noreferrer">https://x.com/ada/article/12345</a></dd></div>
       <div><dt>Published at</dt><dd><time datetime="2026-06-24T09:30:00.000Z">2026-06-24 09:30:00 UTC</time></dd></div>
       <div><dt>Exported at</dt><dd><time datetime="2026-06-25T10:00:00.000Z">2026-06-25 10:00:00 UTC</time></dd></div>
-      <div><dt>Exporter</dt><dd>SourceCapsule v1.6.19</dd></div>
+      <div><dt>Exporter</dt><dd>SourceCapsule v1.6.20</dd></div>
     </dl>
     <p class="xa-disclaimer">This archive preserves content visible to the logged-in user at export time. It may not include content that was unavailable, private, deleted, or failed to load during capture.</p>
 
@@ -214,7 +219,7 @@ figure video{display:block;width:100%;height:auto;border-radius:14px;border:1px 
   "schemaVersion": "1.0",
   "exporter": {
     "name": "SourceCapsule",
-    "version": "1.6.19"
+    "version": "1.6.20"
   },
   "capture": {
     "sourceUrl": "https://x.com/ada/article/12345",

@@ -78,6 +78,12 @@ CI (`.github/workflows/lint.yml`) runs lint + format check + `npm test` on push/
    / `renderLlmMarkdown()` → download. Touches only the model, never the DOM. The model
    is the contract, so X's frequent DOM churn rarely hits the engine.
 
+**Reading order is part of the output contract** (#120). AI readers flatten the page to text, so
+`assembleHtml` puts a visible "Post content by @handle:" label directly before the exported
+post (after any reply context) and keeps the capture summary and the failed-reply-check note
+after it. Only the incomplete-capture banner may come first. Never add a status row whose value
+could pass for post text ("Captured").
+
 ## Export modes
 
 - **The default click on every control is `share` — "Create AI link".** It is the trigger's own

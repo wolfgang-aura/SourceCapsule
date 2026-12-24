@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SourceCapsule - Save X/Twitter Threads & Articles as Markdown for LLMs + Offline HTML
 // @namespace    https://github.com/wolfgang-aura/SourceCapsule
-// @version      1.6.19
+// @version      1.6.20
 // @description  One click saves an X (Twitter) thread, Article, or post as clean Markdown for LLM context (Claude, ChatGPT) plus a self-contained offline HTML archive - images, video, and quoted posts embedded, with honest completeness reporting. Local-first, with optional expiring AI readable links.
 // @author       wolfgang-aura
 // @license      MIT
@@ -268,7 +268,7 @@
   };
 
   const APP = 'SourceCapsule';
-  const VERSION = '1.6.19';
+  const VERSION = '1.6.20';
 
   // ===========================================================================
   // Small utilities
@@ -4634,11 +4634,44 @@
     return manifest;
   }
 
+  /** A failed reply check is about the capture, so it is never rendered as post content (#120). */
+  function isUncheckedReplyNote(b) {
+    return b.kind === 'reply-context-note' && b.reason === 'unchecked';
+  }
+
+  /** Where the exported post starts: after any conversation shown above it. */
+  function ownContentStart(blocks) {
+    const index = blocks.findIndex((b) => !b.replyContext && b.kind !== 'reply-context-note');
+    return index < 0 ? blocks.length : index;
+  }
+
+  /** Visible label in front of the exported post. Readers that flatten the page to text lose
+   *  every class and tag, so the words themselves have to say where the content is (#120). */
+  function contentLabel(model) {
+    const kind = model.type === 'article' ? 'Article' : model.thread ? 'Thread' : 'Post';
+    const handle = (model.author && model.author.handle) || handleFromSourceUrl(model.sourceUrl);
+    return `${kind} content${handle ? ` by ${handle}` : ''}:`;
+  }
+
+  /** The exported post's own opening text for the page's description metadata. */
+  function contentDescription(model) {
+    const text = model.blocks
+      .map((b) => {
+        if (b.kind === 'heading') return textFromHtml(escapeHtml(b.text));
+        if (b.kind === 'paragraph') return textFromHtml(b.html);
+        return b.kind === 'list' ? (b.items || []).map(textFromHtml).join(' ') : '';
+      })
+      .filter(Boolean)
+      .join(' ');
+    const chars = Array.from(text);
+    return chars.length > 300 ? `${chars.slice(0, 297).join('')}...` : text;
+  }
+
   function renderCaptureSummary(stats) {
     const row = (label, value) =>
       `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`;
-    return `<details class="xa-capture"><summary>Capture summary</summary><dl>${[
-      row('Main text', stats.mainTextCaptured ? 'Captured' : 'Not detected'),
+    return `<details class="xa-capture"><summary>Capture summary (added by ${APP}, not part of the post)</summary><dl>${[
+      row('Main text', stats.mainTextCaptured ? 'Included above' : 'Not detected'),
       row('Embedded posts', stats.quoteCards),
       ...(stats.quoteTombstones ? [row('Quoted posts gone on X', stats.quoteTombstones)] : []),
       ...(stats.quoteChainsUnfollowed
@@ -5459,6 +5492,11 @@
       if (share.expiresAt)
         lines.push(`AI readable link expires: ${readableUtcTime(share.expiresAt)}`);
     }
+    const mainContentHeading = model.thread
+      ? '## Full Thread'
+      : model.type === 'article'
+        ? '## Main Article'
+        : '## Main Post';
     const companionNote = options.sharedLink
       ? 'The images and video poster frames are hosted at the absolute media URLs referenced below. Full videos are NOT uploaded; each video provides its poster frame and original source link instead.'
       : llmMediaFiles && llmMediaFiles.size === 0
@@ -5499,7 +5537,9 @@
       '',
       '## Capture Summary',
       '',
-      `- Main text: ${stats.mainTextCaptured ? 'captured' : 'not detected'}`,
+      `- Main text: ${
+        stats.mainTextCaptured ? `included below, under "${mainContentHeading}"` : 'not detected'
+      }`,
       `- Embedded posts: ${quoteCounts.total} total`,
       `  - Direct embedded posts: ${quoteCounts.direct}`,
       `  - Nested quoted posts: ${quoteCounts.nested}`,
@@ -5529,14 +5569,11 @@
       llmNotes.forEach((note) => lines.push(`  - ${markdownLineText(note)}`));
     }
 
-    const mainContentHeading = model.thread
-      ? '## Full Thread'
-      : model.type === 'article'
-        ? '## Main Article'
-        : '## Main Post';
     lines.push('', '---', '', mainContentHeading, '');
+    // The failed reply check is already under Notes in the Capture Summary.
+    const mainBlocks = model.blocks.filter((b) => !isUncheckedReplyNote(b));
     lines.push(
-      renderLlmBlocks(model.blocks, {
+      renderLlmBlocks(mainBlocks, {
         includeMedia: true,
         includeQuoteRefs: true,
         linkOriginalPostLabels: true,
@@ -5621,7 +5658,21 @@
     prepareArchiveModel(model);
     const share = options.share || null;
     const ctx = createRenderContext(model);
-    const body = renderBlocks(model.blocks, ctx);
+    const contentBlocks = model.blocks.filter((b) => !isUncheckedReplyNote(b));
+    const contentStart = ownContentStart(contentBlocks);
+    const body = [
+      renderBlocks(contentBlocks.slice(0, contentStart), ctx),
+      `<p class="xa-content-label">${escapeHtml(contentLabel(model))}</p>`,
+      renderBlocks(contentBlocks.slice(contentStart), ctx),
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const captureNotes = renderBlocks(model.blocks.filter(isUncheckedReplyNote), ctx);
+    // Numeric entities keep the output ASCII, as elsewhere in the page.
+    const description = escapeAttr(contentDescription(model)).replace(
+      /[^ -~]/gu,
+      (c) => `&#${c.codePointAt(0)};`
+    );
     const documentLang = inferDocumentLang(model);
     const exportedIso = safeIsoTime(model.exportedAt);
     const exportedReadable = readableUtcTime(model.exportedAt);
@@ -5665,7 +5716,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="${APP} v${VERSION}">
-<title>${escapeHtml(model.title)}</title>
+${description ? `<meta name="description" content="${description}">\n` : ''}<title>${escapeHtml(model.title)}</title>
 <style>
 ${READER_CSS}
 </style>
@@ -5703,10 +5754,14 @@ ${READER_CSS}
 ${savedContextHtml ? `\n${savedContextHtml}` : ''}${shareContextHtml ? `\n${shareContextHtml}` : ''}
   </header>
   ${renderCompletenessBanner(captureGaps(model, stats))}
-  ${renderCaptureSummary(stats)}
   <article class="xa-body">
 ${body}
   </article>
+${
+  captureNotes
+    ? `  <aside class="xa-capture-notes" role="note"><strong>Note from ${APP}, not part of the post</strong>${captureNotes}</aside>\n`
+    : ''
+}  ${renderCaptureSummary(stats)}
   <footer class="xa-footer">
     <h2>Archive provenance</h2>
     <dl>
@@ -5788,7 +5843,9 @@ body{font:17px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,
 .xa-handle{color:var(--muted);margin-left:6px}
 .xa-meta{font-size:14px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap}
 .xa-meta a{color:var(--accent);text-decoration:none}
-.xa-capture{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:10px 14px;margin:0 0 28px;font-size:14px;color:var(--muted)}
+.xa-capture{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:10px 14px;margin:28px 0 0;font-size:14px;color:var(--muted)}
+.xa-capture-notes{margin:28px 0 0;font-size:13px;color:var(--muted)}
+.xa-content-label{font-size:13px;font-weight:700;color:var(--muted)}
 .xa-capture summary{cursor:pointer;font-weight:700;color:var(--fg)}
 .xa-capture dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;margin:12px 0 2px}
 .xa-capture dl div,.xa-footer dl div{min-width:0}
@@ -5798,6 +5855,7 @@ body{font:17px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,
 .xa-body h1,.xa-body h2,.xa-body h3,.xa-body h4{line-height:1.3;margin:1.6em 0 .5em;font-weight:800}
 .xa-body h2{font-size:24px}.xa-body h3{font-size:20px}.xa-body h4{font-size:18px}
 .xa-body p{margin:0 0 1.1em;white-space:pre-wrap}
+.xa-body p.xa-content-label{margin:0 0 .5em}
 .xa-body a{color:var(--accent);text-decoration:none}
 .xa-body a:hover{text-decoration:underline}
 .xa-body ul,.xa-body ol{margin:0 0 1.1em 1.2em;padding:0}
