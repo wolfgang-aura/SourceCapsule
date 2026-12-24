@@ -1560,6 +1560,13 @@ check('collectBundleMediaFiles skips image blocks whose bytes were never fetched
   assert.ok(!pathById.has('image-003'));
 });
 
+check('a video poster is sized to its column, not its pixels (#124)', () => {
+  const rule = html.match(/\.xa-video-fallback img\{([^}]*)\}/);
+  assert.ok(rule, 'the poster has a style rule');
+  assert.match(rule[1], /(^|;)width:100%/);
+  assert.match(rule[1], /(^|;)height:auto/);
+});
+
 // Write a previewable sample so humans (and the README) can see the output style.
 const outDir = join(here, '..', 'examples');
 mkdirSync(outDir, { recursive: true });

@@ -222,7 +222,7 @@ async function main() {
     exts.includes(PINNED_ID),
     exts.replace(/\n/g, ' | ')
   );
-  check('extension reports v1.6.21 Enabled', /v1\.6\.21 .*Enabled|Enabled .*v1\.6\.21/.test(exts));
+  check('extension reports v1.6.22 Enabled', /v1\.6\.22 .*Enabled|Enabled .*v1\.6\.22/.test(exts));
 
   const pages0 = await listPages();
   const mainId = Number(pages0.find((p) => !p.isSw).id);
